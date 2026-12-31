@@ -1,4 +1,3 @@
-pub use crate::game::boss::BossType;
 pub use crate::game::garage::{Cosmetic, DellModel, Equipment};
 pub use crate::game::installation::InstallationPhase;
 pub use crate::game::progression::UpgradeCategory;
@@ -32,8 +31,18 @@ pub struct SaveData {
     pub completed_bosses: Vec<BossType>,
     pub story_progress: StoryProgress,
     pub installation_complete: bool,
+    // number of genuinely completed Haliade installations; skipped runs do not count
+    #[serde(default)]
+    pub installations_completed: u64,
     pub installation_phase: InstallationPhase,
     pub settings_version: u32,
+    #[serde(default)]
+    pub best_surfer_run: u64,
+    // first-launch tutorial prompt: seen = the player already answered once
+    #[serde(default)]
+    pub tutorial_seen: bool,
+    #[serde(default)]
+    pub tutorial_completed: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -65,6 +74,15 @@ pub struct Statistics {
     pub perfect_throws: u64,
 }
 
+// kept only so pre-removal saves still load. the fights are gone, the data stays.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum BossType {
+    BiosGuardian,
+    UpdateLoop,
+    DependencyHydra,
+    BlueScreen,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum GameModeSave {
     Story,
@@ -73,6 +91,7 @@ pub enum GameModeSave {
     Sandbox,
     InstallationChallenge,
     ThrowingRange,
+    Surfers,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -102,12 +121,20 @@ impl Default for SaveData {
             equipped_cosmetics: Vec::new(),
             achievements: Vec::new(),
             statistics: Statistics::default(),
-            unlocked_modes: vec![GameModeSave::Story, GameModeSave::ThrowingRange],
+            unlocked_modes: vec![
+                GameModeSave::Story,
+                GameModeSave::ThrowingRange,
+                GameModeSave::Surfers,
+            ],
             completed_bosses: Vec::new(),
             story_progress: StoryProgress::default(),
             installation_complete: false,
+            installations_completed: 0,
             installation_phase: InstallationPhase::NotStarted,
             settings_version: 1,
+            best_surfer_run: 0,
+            tutorial_seen: false,
+            tutorial_completed: false,
         }
     }
 }
@@ -171,9 +198,24 @@ impl SaveData {
             .join("save.json")
     }
 
+    // v2 gave old saves the Surfers mode; anything older just gains it and moves on
     fn migrate(&mut self) {
         if self.version < 1 {
             self.version = 1;
+        }
+        if self.version < 2 {
+            self.version = 2;
+            if !self.unlocked_modes.contains(&GameModeSave::Surfers) {
+                self.unlocked_modes.push(GameModeSave::Surfers);
+            }
+        }
+        if self.version < 3 {
+            self.version = 3;
+            // anyone with real progress already knows the ropes:
+            // never ambush an existing player with the first-launch question
+            if self.total_throws > 0 || self.lifetime_currency > 0 || self.installation_complete {
+                self.tutorial_seen = true;
+            }
         }
     }
 
@@ -337,11 +379,32 @@ impl SaveData {
     }
 
     pub fn set_installation_complete(&mut self) {
+        // duplicate protection: a completed installation counts exactly once
+        if !self.installation_complete {
+            self.installations_completed += 1;
+        }
         self.installation_complete = true;
         self.installation_phase = InstallationPhase::Complete;
         self.unlock_mode(GameModeSave::InstallationChallenge);
-        self.unlock_mode(GameModeSave::BossRush);
         self.unlock_dell(DellModel::HaliadeEdition);
+        self.unlock_dell(DellModel::Precision);
+    }
+
+    // skipping the whole story opens the menu without story rewards
+    pub fn installation_count(&self) -> u64 {
+        self.installations_completed
+    }
+
+    pub fn set_installation_skipped(&mut self) {
+        self.installation_complete = true;
+        self.installation_phase = InstallationPhase::Complete;
+        self.unlock_mode(GameModeSave::InstallationChallenge);
+    }
+
+    pub fn record_surfer_run(&mut self, score: u64) {
+        if score > self.best_surfer_run {
+            self.best_surfer_run = score;
+        }
     }
 
     pub fn reset(&mut self) {
@@ -395,7 +458,39 @@ mod tests {
         let mut save = SaveData::default();
         save.version = 0;
         save.migrate();
-        assert_eq!(save.version, 1);
+        assert_eq!(save.version, 3);
+        assert!(save.unlocked_modes.contains(&GameModeSave::Surfers));
+        // a save with no progress yet still gets the first-launch question
+        assert!(!save.tutorial_seen);
+
+        // a save with real progress is never ambushed by it again
+        let mut veteran = SaveData::default();
+        veteran.version = 2;
+        veteran.total_throws = 12;
+        veteran.migrate();
+        assert_eq!(veteran.version, 3);
+        assert!(veteran.tutorial_seen);
+        assert!(!veteran.tutorial_completed);
+    }
+
+    #[test]
+    fn installation_counter_counts_exactly_once() {
+        let mut save = SaveData::default();
+        assert_eq!(save.installation_count(), 0);
+        save.set_installation_complete();
+        assert_eq!(save.installation_count(), 1);
+        // repeated completion callbacks must not double count
+        save.set_installation_complete();
+        assert_eq!(save.installation_count(), 1);
+        assert!(save.installation_complete);
+    }
+
+    #[test]
+    fn skipped_installation_does_not_count() {
+        let mut save = SaveData::default();
+        save.set_installation_skipped();
+        // skipping is not a successful completion, so it must not count
+        assert_eq!(save.installation_count(), 0);
     }
 
     #[test]
@@ -403,7 +498,6 @@ mod tests {
         let mut save = SaveData::default();
         save.set_installation_complete();
         assert!(save.installation_complete);
-        assert!(save.unlocked_modes.contains(&GameModeSave::BossRush));
         assert!(save
             .unlocked_modes
             .contains(&GameModeSave::InstallationChallenge));

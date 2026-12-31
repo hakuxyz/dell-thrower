@@ -5,9 +5,12 @@ fn mouse_pos() -> Vec2 {
 }
 use crate::assets::AssetManager;
 use crate::audio::AudioManager;
+use crate::game::garage::DellModel;
 use crate::save::SaveData;
 use crate::settings::Settings;
-use crate::ui::{draw_rectangle_rounded, draw_rectangle_rounded_lines, Button, UiManager};
+use crate::ui::{
+    draw_rectangle_rounded, draw_rectangle_rounded_lines, plate, Button, UiManager, INK, PAPER,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -30,7 +33,6 @@ pub enum AchievementCategory {
     Throwing,
     Distance,
     Score,
-    Bosses,
     Collection,
     Secrets,
     Installation,
@@ -52,16 +54,8 @@ pub struct Upgrade {
 impl Upgrade {
     pub fn all() -> Vec<Upgrade> {
         vec![
-            Upgrade {
-                category: UpgradeCategory::ThrowPower,
-                name: "Throw Power",
-                description: "Increase maximum throwing force",
-                max_level: 10,
-                base_cost: 100,
-                cost_multiplier: 1.5,
-                effect_per_level: 0.12,
-                icon: "💪",
-            },
+            // ThrowPower is gone on purpose: extra force warped distance/score records.
+            // the enum variant stays so older saves with a level still load.
             Upgrade {
                 category: UpgradeCategory::ThrowSpeed,
                 name: "Throw Speed",
@@ -90,7 +84,7 @@ impl Upgrade {
                 base_cost: 250,
                 cost_multiplier: 1.5,
                 effect_per_level: 0.1,
-                icon: "⬆️",
+                icon: "U",
             },
             Upgrade {
                 category: UpgradeCategory::CriticalImpact,
@@ -100,7 +94,7 @@ impl Upgrade {
                 base_cost: 500,
                 cost_multiplier: 2.0,
                 effect_per_level: 0.25,
-                icon: "💥",
+                icon: "!",
             },
             Upgrade {
                 category: UpgradeCategory::ChargeEfficiency,
@@ -120,7 +114,7 @@ impl Upgrade {
                 base_cost: 400,
                 cost_multiplier: 1.8,
                 effect_per_level: 0.15,
-                icon: "🔥",
+                icon: "X",
             },
             Upgrade {
                 category: UpgradeCategory::Accuracy,
@@ -140,7 +134,7 @@ impl Upgrade {
                 base_cost: 1000,
                 cost_multiplier: 2.5,
                 effect_per_level: 1.0,
-                icon: "✨",
+                icon: "*",
             },
             Upgrade {
                 category: UpgradeCategory::AutoThrower,
@@ -150,7 +144,7 @@ impl Upgrade {
                 base_cost: 800,
                 cost_multiplier: 2.0,
                 effect_per_level: 0.5,
-                icon: "🤖",
+                icon: "M",
             },
         ]
     }
@@ -186,7 +180,7 @@ impl Achievement {
                 category: AchievementCategory::Throwing,
                 requirement: 1.0,
                 reward: 50,
-                icon: "🛫",
+                icon: "1",
                 hidden: false,
             },
             Achievement {
@@ -196,7 +190,7 @@ impl Achievement {
                 category: AchievementCategory::Throwing,
                 requirement: 100.0,
                 reward: 200,
-                icon: "💯",
+                icon: "C",
                 hidden: false,
             },
             Achievement {
@@ -206,7 +200,7 @@ impl Achievement {
                 category: AchievementCategory::Throwing,
                 requirement: 1000.0,
                 reward: 1000,
-                icon: "🤖",
+                icon: "M",
                 hidden: false,
             },
             Achievement {
@@ -216,7 +210,7 @@ impl Achievement {
                 category: AchievementCategory::Distance,
                 requirement: 100.0,
                 reward: 300,
-                icon: "📏",
+                icon: "D",
                 hidden: false,
             },
             Achievement {
@@ -226,7 +220,7 @@ impl Achievement {
                 category: AchievementCategory::Distance,
                 requirement: 500.0,
                 reward: 1000,
-                icon: "🚀",
+                icon: "D",
                 hidden: false,
             },
             Achievement {
@@ -236,7 +230,7 @@ impl Achievement {
                 category: AchievementCategory::Distance,
                 requirement: 1000.0,
                 reward: 2500,
-                icon: "🛰️",
+                icon: "O",
                 hidden: true,
             },
             Achievement {
@@ -246,17 +240,18 @@ impl Achievement {
                 category: AchievementCategory::Score,
                 requirement: 10000.0,
                 reward: 500,
-                icon: "🏆",
+                icon: "$",
                 hidden: false,
             },
             Achievement {
+                // stable legacy id from before the score economy was audited
                 id: "score_100000",
                 name: "Score Attack",
-                description: "Score 100,000 in a single throw",
+                description: "Score 25,000 in a single throw",
                 category: AchievementCategory::Score,
-                requirement: 100000.0,
+                requirement: 25000.0,
                 reward: 2000,
-                icon: "💎",
+                icon: "$",
                 hidden: true,
             },
             Achievement {
@@ -266,7 +261,7 @@ impl Achievement {
                 category: AchievementCategory::Throwing,
                 requirement: 10.0,
                 reward: 300,
-                icon: "🔥",
+                icon: "X",
                 hidden: false,
             },
             Achievement {
@@ -276,7 +271,7 @@ impl Achievement {
                 category: AchievementCategory::Throwing,
                 requirement: 50.0,
                 reward: 1500,
-                icon: "🌟",
+                icon: "X",
                 hidden: true,
             },
             Achievement {
@@ -286,7 +281,7 @@ impl Achievement {
                 category: AchievementCategory::Throwing,
                 requirement: 10.0,
                 reward: 400,
-                icon: "💥",
+                icon: "!",
                 hidden: false,
             },
             Achievement {
@@ -296,28 +291,18 @@ impl Achievement {
                 category: AchievementCategory::Throwing,
                 requirement: 5.0,
                 reward: 1000,
-                icon: "✨",
+                icon: "*",
                 hidden: true,
             },
             Achievement {
-                id: "boss_bios",
-                name: "BIOS Breaker",
-                description: "Defeat the BIOS Guardian",
-                category: AchievementCategory::Bosses,
+                id: "not_the_os",
+                name: "It's not the OS",
+                description: "Finish the Haliade hardware recovery",
+                category: AchievementCategory::Installation,
                 requirement: 1.0,
-                reward: 5000,
-                icon: "🛡️",
+                reward: 3000,
+                icon: "OK",
                 hidden: false,
-            },
-            Achievement {
-                id: "boss_rush",
-                name: "Boss Rush",
-                description: "Complete Boss Rush mode",
-                category: AchievementCategory::Bosses,
-                requirement: 1.0,
-                reward: 10000,
-                icon: "⚔️",
-                hidden: true,
             },
             Achievement {
                 id: "install_complete",
@@ -326,7 +311,7 @@ impl Achievement {
                 category: AchievementCategory::Installation,
                 requirement: 1.0,
                 reward: 3000,
-                icon: "💿",
+                icon: "CD",
                 hidden: false,
             },
             Achievement {
@@ -334,9 +319,9 @@ impl Achievement {
                 name: "Dell Collector",
                 description: "Unlock all Dell models",
                 category: AchievementCategory::Collection,
-                requirement: 6.0,
+                requirement: DellModel::all().len() as f32,
                 reward: 5000,
-                icon: "💻",
+                icon: "D",
                 hidden: true,
             },
             Achievement {
@@ -346,7 +331,7 @@ impl Achievement {
                 category: AchievementCategory::Collection,
                 requirement: 10.0,
                 reward: 10000,
-                icon: "⬆️",
+                icon: "U",
                 hidden: true,
             },
             Achievement {
@@ -356,7 +341,7 @@ impl Achievement {
                 category: AchievementCategory::Secrets,
                 requirement: 1.0,
                 reward: 5000,
-                icon: "🔮",
+                icon: "?",
                 hidden: true,
             },
         ]
@@ -368,13 +353,14 @@ pub struct Progression {
     pub upgrades: HashMap<UpgradeCategory, u32>,
     pub achievements: HashMap<String, AchievementProgress>,
     pub statistics: Statistics,
-    pub upgrade_buttons: Vec<UpgradeButton>,
     pub achievement_list: Vec<Achievement>,
     pub show_upgrades: bool,
     pub show_achievements: bool,
     pub show_statistics: bool,
     pub scroll_offset: f32,
     pub save_data: SaveData,
+    // achievements unlocked this session, waiting for the UI notification
+    pub pending_unlocks: std::collections::VecDeque<Achievement>,
 }
 
 #[derive(Clone, Debug)]
@@ -400,30 +386,36 @@ pub struct Statistics {
     pub damage_dealt: f64,
 }
 
-#[derive(Clone, Debug)]
-struct UpgradeButton {
-    category: UpgradeCategory,
-    rect: Rect,
-    button: Button,
-    maxed: bool,
+fn records_toggle_rect(panel_w: f32, panel_h: f32) -> Rect {
+    let center = Vec2::new(screen_width() / 2.0, screen_height() / 2.0);
+    Rect::new(
+        center.x - panel_w / 2.0 + panel_w - 190.0,
+        center.y - panel_h / 2.0 + 14.0,
+        160.0,
+        40.0,
+    )
+}
+
+fn draw_records_toggle(ui: &UiManager, panel_w: f32, panel_h: f32, label: &str) {
+    let rect = records_toggle_rect(panel_w, panel_h);
+    let hovered = rect.contains(mouse_pos());
+    plate(rect, 10.0, if hovered { PAPER } else { INK }, 3.0);
+    let dims = measure_text(label, ui.font("condensed-bold"), 18, 1.0);
+    draw_text_ex(
+        label,
+        rect.center().x - dims.width / 2.0,
+        rect.center().y + 6.0,
+        TextParams {
+            font: ui.font("condensed-bold"),
+            font_size: 18,
+            color: if hovered { INK } else { PAPER },
+            ..Default::default()
+        },
+    );
 }
 
 impl Progression {
     pub fn new() -> Self {
-        let upgrades = Upgrade::all();
-        let mut upgrade_buttons = Vec::new();
-
-        for (i, upgrade) in upgrades.iter().enumerate() {
-            let y = 120.0 + i as f32 * 65.0;
-            let button = Button::new(Rect::new(450.0, y, 180.0, 40.0), "UPGRADE");
-            upgrade_buttons.push(UpgradeButton {
-                category: upgrade.category,
-                rect: Rect::new(50.0, y, 400.0, 55.0),
-                button,
-                maxed: false,
-            });
-        }
-
         let achievements = Achievement::all();
         let mut achievement_map = HashMap::new();
         for ach in &achievements {
@@ -442,13 +434,13 @@ impl Progression {
             upgrades: HashMap::new(),
             achievements: achievement_map,
             statistics: Statistics::default(),
-            upgrade_buttons,
             achievement_list: achievements,
             show_upgrades: false,
             show_achievements: false,
             show_statistics: false,
             scroll_offset: 0.0,
             save_data: SaveData::default(),
+            pending_unlocks: std::collections::VecDeque::new(),
         }
     }
 
@@ -459,12 +451,17 @@ impl Progression {
     pub fn add_currency(&mut self, amount: u64) {
         self.currency = self.currency.saturating_add(amount);
         self.statistics.bolts_collected = self.statistics.bolts_collected.saturating_add(amount);
+        // keep the persisted copy in step or earnings evaporate on exit. again.
+        self.save_data.add_currency(amount);
+        self.save_data.currency = self.currency;
     }
 
     pub fn spend_currency(&mut self, amount: u64) -> bool {
         if self.currency >= amount {
             self.currency -= amount;
             self.statistics.bolts_spent = self.statistics.bolts_spent.saturating_add(amount);
+            let _ = self.save_data.spend_currency(amount);
+            self.save_data.currency = self.currency;
             true
         } else {
             false
@@ -476,10 +473,9 @@ impl Progression {
     }
 
     pub fn can_afford_upgrade(&self, category: UpgradeCategory) -> bool {
-        let upgrade = Upgrade::all()
-            .into_iter()
-            .find(|u| u.category == category)
-            .unwrap();
+        let Some(upgrade) = Upgrade::all().into_iter().find(|u| u.category == category) else {
+            return false;
+        };
         let level = self.get_upgrade_level(category);
         if level >= upgrade.max_level {
             return false;
@@ -488,10 +484,9 @@ impl Progression {
     }
 
     pub fn buy_upgrade(&mut self, category: UpgradeCategory, audio: &mut AudioManager) -> bool {
-        let upgrade = Upgrade::all()
-            .into_iter()
-            .find(|u| u.category == category)
-            .unwrap();
+        let Some(upgrade) = Upgrade::all().into_iter().find(|u| u.category == category) else {
+            return false;
+        };
         let level = self.get_upgrade_level(category);
         if level >= upgrade.max_level {
             return false;
@@ -504,10 +499,6 @@ impl Progression {
         } else {
             false
         }
-    }
-
-    pub fn get_throw_power_multiplier(&self) -> f32 {
-        1.0 + self.get_effect(UpgradeCategory::ThrowPower)
     }
 
     pub fn get_charge_rate_multiplier(&self) -> f32 {
@@ -556,14 +547,15 @@ impl Progression {
     }
 
     fn get_effect(&self, category: UpgradeCategory) -> f32 {
-        let upgrade = Upgrade::all()
+        // removed categories (Throw Power) read as zero instead of panicking on old saves
+        Upgrade::all()
             .into_iter()
             .find(|u| u.category == category)
-            .unwrap();
-        upgrade.effect_at_level(self.get_upgrade_level(category))
+            .map(|u| u.effect_at_level(self.get_upgrade_level(category)))
+            .unwrap_or(0.0)
     }
 
-    pub fn record_throw(&mut self, distance: f32, score: u64, combo: u32, _throw_type: &str) {
+    pub fn record_throw(&mut self, distance: f32, score: u64, combo: u32, throw_type: &str) {
         self.statistics.total_throws += 1;
         if distance > self.statistics.best_distance {
             self.statistics.best_distance = distance;
@@ -574,14 +566,18 @@ impl Progression {
         if combo > self.statistics.highest_combo {
             self.statistics.highest_combo = combo;
         }
+        self.save_data
+            .record_throw(distance, score, combo, throw_type);
     }
 
     pub fn record_critical(&mut self) {
         self.statistics.critical_hits += 1;
+        self.save_data.record_critical();
     }
 
     pub fn record_perfect_throw(&mut self) {
         self.statistics.perfect_throws += 1;
+        self.save_data.record_perfect_throw();
     }
 
     pub fn update_achievement_progress(
@@ -601,44 +597,162 @@ impl Progression {
                         .unwrap()
                         .as_secs(),
                 );
-                if let Some(def) = self.achievement_list.iter().find(|a| a.id == id) {
+                if let Some(def) = self.achievement_list.iter().find(|a| a.id == id).cloned() {
                     self.add_currency(def.reward);
-                    audio.play_sound("success_chime");
+                    audio.play_sound("achievement_unlock");
+                    // the UI shows a Steam-style notification for this unlock
+                    self.pending_unlocks.push_back(def);
                 }
             }
         }
     }
 
-    pub fn update_upgrades(&mut self, dt: f32, audio: &mut AudioManager, settings: &Settings) {
-        let clicked: Vec<UpgradeCategory> = self
-            .upgrade_buttons
+    // single entry point: recompute every achievement condition from live
+    // progression data and unlock anything that just reached its requirement
+    pub fn evaluate_achievement_conditions(&mut self, audio: &mut AudioManager) {
+        let list: Vec<(&'static str, f32)> = self
+            .achievement_list
             .iter()
-            .filter(|btn| {
-                btn.button.rect.contains(mouse_pos()) && is_mouse_button_released(MouseButton::Left)
-            })
-            .map(|btn| btn.category)
+            .map(|a| (a.id, self.computed_progress(a)))
             .collect();
-
-        for btn in &mut self.upgrade_buttons {
-            btn.button.update(dt, mouse_pos());
+        for (id, progress) in list {
+            self.update_achievement_progress(id, progress, audio);
         }
+    }
 
-        for category in clicked {
-            if self.can_afford_upgrade(category) {
-                self.buy_upgrade(category, audio);
+    fn computed_progress(&self, ach: &Achievement) -> f32 {
+        let sd = &self.save_data;
+        match ach.id {
+            "first_throw" => (sd.total_throws as f32).min(1.0),
+            "throw_100" => (sd.total_throws as f32 / 100.0).min(1.0),
+            "throw_1000" => (sd.total_throws as f32 / 1000.0).min(1.0),
+            // best_distance is stored in horizontal pixels; requirements are metres
+            "distance_100" | "distance_500" | "distance_1000" => {
+                (sd.best_distance / crate::physics::PX_PER_METER / ach.requirement).clamp(0.0, 1.0)
             }
-        }
-
-        if settings.controls.menu_key.pressed() {
-            self.show_upgrades = false;
+            "score_10000" => (sd.best_score as f32 / ach.requirement).min(1.0),
+            "score_100000" => (sd.best_score as f32 / ach.requirement).min(1.0),
+            "combo_10" => (sd.highest_combo as f32 / ach.requirement).min(1.0),
+            "combo_50" => (sd.highest_combo as f32 / ach.requirement).min(1.0),
+            "critical_10" => (sd.statistics.critical_hits as f32 / ach.requirement).min(1.0),
+            "perfect_5" => (sd.statistics.perfect_throws as f32 / ach.requirement).min(1.0),
+            "not_the_os" | "install_complete" => {
+                if sd.installation_complete {
+                    1.0
+                } else {
+                    0.0
+                }
+            }
+            "collect_all_dells" => {
+                let total = DellModel::all().len() as f32;
+                (sd.unlocked_dells.len() as f32 / total).clamp(0.0, 1.0)
+            }
+            "max_upgrades" => {
+                let total = Upgrade::all().len() as f32;
+                let maxed = Upgrade::all()
+                    .iter()
+                    .filter(|u| self.get_upgrade_level(u.category) >= u.max_level)
+                    .count() as f32;
+                (maxed / total).clamp(0.0, 1.0)
+            }
+            _ => 0.0,
         }
     }
 
-    pub fn should_return_from_upgrades(&self) -> bool {
-        !self.show_upgrades
+    // pure clamp: scroll range is derived from real content vs viewport
+    fn clamp_records_scroll(offset: f32, content_h: f32, viewport_h: f32) -> f32 {
+        let max = (content_h - viewport_h).max(0.0);
+        offset.clamp(0.0, max)
     }
 
-    pub fn update_achievements(&mut self, _dt: f32, settings: &Settings) {
+    // height of the achievements list exactly as draw_achievements lays it out
+    fn achievements_content_height(&self) -> f32 {
+        let categories: Vec<_> = self.achievement_list.iter().map(|a| a.category).collect();
+        let mut seen = std::collections::HashSet::new();
+        let unique: Vec<_> = categories.into_iter().filter(|c| seen.insert(*c)).collect();
+        let mut h = 0.0;
+        for category in unique {
+            h += 25.0; // category header
+            for ach in &self.achievement_list {
+                if ach.category != category {
+                    continue;
+                }
+                if ach.hidden
+                    && !self
+                        .achievements
+                        .get(ach.id)
+                        .map(|p| p.unlocked)
+                        .unwrap_or(false)
+                {
+                    continue;
+                }
+                h += 60.0; // entry row + gap
+            }
+            h += 10.0; // category gap
+        }
+        h
+    }
+
+    // the statistics rows, single source of truth for draw + scroll bounds
+    fn statistics_rows(&self) -> Vec<(&'static str, String)> {
+        vec![
+            (
+                "Total Playtime",
+                format!("{:.1}h", self.statistics.total_playtime / 3600.0),
+            ),
+            ("Total Throws", self.statistics.total_throws.to_string()),
+            (
+                "Best Distance",
+                format!("{:.1}m", self.statistics.best_distance / 10.0),
+            ),
+            ("Best Score", self.statistics.best_score.to_string()),
+            (
+                "Highest Combo",
+                format!("x{}", self.statistics.highest_combo),
+            ),
+            ("Critical Hits", self.statistics.critical_hits.to_string()),
+            ("Perfect Throws", self.statistics.perfect_throws.to_string()),
+            (
+                "Bolts Collected",
+                self.statistics.bolts_collected.to_string(),
+            ),
+            ("Bolts Spent", self.statistics.bolts_spent.to_string()),
+            (
+                "Enemies Destroyed",
+                self.statistics.enemies_destroyed.to_string(),
+            ),
+            (
+                "Damage Dealt",
+                format!("{:.0}", self.statistics.damage_dealt),
+            ),
+        ]
+    }
+
+    fn handle_records_scroll(&mut self, dt: f32, content_h: f32, panel_h: f32, top_pad: f32) {
+        // viewport runs from the list top to 16px above the panel bottom
+        let viewport_h = panel_h - top_pad - 16.0;
+        let wheel = mouse_wheel();
+        if wheel.1 != 0.0 {
+            self.scroll_offset -= wheel.1 * 40.0;
+        }
+        if is_key_down(KeyCode::Up) {
+            self.scroll_offset -= 500.0 * dt;
+        }
+        if is_key_down(KeyCode::Down) {
+            self.scroll_offset += 500.0 * dt;
+        }
+        self.scroll_offset = Self::clamp_records_scroll(self.scroll_offset, content_h, viewport_h);
+    }
+
+    pub fn update_achievements(&mut self, dt: f32, settings: &Settings) {
+        let panel_h = 650.0_f32.min(screen_height() - 40.0);
+        let rect = records_toggle_rect(800.0, panel_h);
+        if rect.contains(mouse_pos()) && is_mouse_button_released(MouseButton::Left) {
+            self.show_statistics = true;
+            self.scroll_offset = 0.0;
+            return;
+        }
+        self.handle_records_scroll(dt, self.achievements_content_height(), panel_h, 105.0);
         if settings.controls.menu_key.pressed() {
             self.show_achievements = false;
         }
@@ -648,7 +762,16 @@ impl Progression {
         !self.show_achievements
     }
 
-    pub fn update_statistics(&mut self, _dt: f32, settings: &Settings) {
+    pub fn update_statistics(&mut self, dt: f32, settings: &Settings) {
+        let panel_h = 650.0_f32.min(screen_height() - 40.0);
+        let rect = records_toggle_rect(600.0, panel_h);
+        if rect.contains(mouse_pos()) && is_mouse_button_released(MouseButton::Left) {
+            self.show_achievements = true;
+            self.scroll_offset = 0.0;
+            return;
+        }
+        let content_h = self.statistics_rows().len() as f32 * 40.0;
+        self.handle_records_scroll(dt, content_h, panel_h, 100.0);
         if settings.controls.menu_key.pressed() {
             self.show_statistics = false;
         }
@@ -658,186 +781,10 @@ impl Progression {
         !self.show_statistics
     }
 
-    pub fn draw_upgrades(&self, _assets: &AssetManager, ui: &UiManager) {
-        let center = Vec2::new(screen_width() / 2.0, screen_height() / 2.0);
-        let panel_w = 700.0;
-        let panel_h = 650.0;
-        let x = center.x - panel_w / 2.0;
-        let y = center.y - panel_h / 2.0;
-
-        draw_rectangle_rounded(
-            Rect::new(x, y, panel_w, panel_h),
-            0.05,
-            16,
-            ui.theme.surface,
-        );
-        draw_rectangle_rounded_lines(
-            Rect::new(x, y, panel_w, panel_h),
-            0.05,
-            16,
-            2.0,
-            ui.theme.border,
-        );
-
-        let title = "UPGRADES";
-        let title_dims = measure_text(title, ui.font("bold"), 32, 1.0);
-        draw_text_ex(
-            title,
-            x + panel_w / 2.0 - title_dims.width / 2.0,
-            y + 50.0,
-            TextParams {
-                font: ui.font("bold"),
-                font_size: 32,
-                color: ui.theme.primary,
-                ..Default::default()
-            },
-        );
-
-        let bolts_text = format!("BOLTS: {}", self.currency);
-        let bolts_dims = measure_text(&bolts_text, ui.font("bold"), 20, 1.0);
-        draw_text_ex(
-            &bolts_text,
-            x + panel_w - 30.0 - bolts_dims.width,
-            y + 55.0,
-            TextParams {
-                font: ui.font("bold"),
-                font_size: 20,
-                color: ui.theme.primary,
-                ..Default::default()
-            },
-        );
-
-        let upgrades = Upgrade::all();
-        for (i, upgrade) in upgrades.iter().enumerate() {
-            let btn_y = y + 100.0 + i as f32 * 60.0;
-            let level = self.get_upgrade_level(upgrade.category);
-            let maxed = level >= upgrade.max_level;
-            let cost = upgrade.cost_at_level(level);
-            let can_afford = self.currency >= cost && !maxed;
-
-            let bg_color = if maxed {
-                ui.theme.success
-            } else if can_afford {
-                ui.theme.surface_elevated
-            } else {
-                ui.theme.surface
-            };
-            draw_rectangle_rounded(
-                Rect::new(x + 20.0, btn_y, panel_w - 40.0, 50.0),
-                0.2,
-                10,
-                bg_color,
-            );
-            draw_rectangle_rounded_lines(
-                Rect::new(x + 20.0, btn_y, panel_w - 40.0, 50.0),
-                0.2,
-                10,
-                1.0,
-                if maxed {
-                    ui.theme.success
-                } else {
-                    ui.theme.border
-                },
-            );
-
-            let icon_text = format!("{}  {}", upgrade.icon, upgrade.name);
-            draw_text_ex(
-                &icon_text,
-                x + 30.0,
-                btn_y + 22.0,
-                TextParams {
-                    font: ui.font("bold"),
-                    font_size: 18,
-                    color: if maxed {
-                        ui.theme.text_primary
-                    } else {
-                        ui.theme.text_primary
-                    },
-                    ..Default::default()
-                },
-            );
-
-            draw_text_ex(
-                upgrade.description,
-                x + 30.0,
-                btn_y + 42.0,
-                TextParams {
-                    font: ui.font("regular"),
-                    font_size: 12,
-                    color: ui.theme.text_secondary,
-                    ..Default::default()
-                },
-            );
-
-            let level_text = if maxed {
-                "MAX".to_string()
-            } else {
-                format!("Lv. {}/{}", level, upgrade.max_level)
-            };
-            let level_dims = measure_text(&level_text, ui.font("bold"), 16, 1.0);
-            draw_text_ex(
-                &level_text,
-                x + panel_w - 50.0 - level_dims.width,
-                btn_y + 22.0,
-                TextParams {
-                    font: ui.font("bold"),
-                    font_size: 16,
-                    color: if maxed {
-                        ui.theme.text_primary
-                    } else {
-                        ui.theme.text_secondary
-                    },
-                    ..Default::default()
-                },
-            );
-
-            if !maxed {
-                let cost_text = format!("{} BOLTS", cost);
-                let cost_dims = measure_text(&cost_text, ui.font("regular"), 14, 1.0);
-                let cost_color = if can_afford {
-                    ui.theme.primary
-                } else {
-                    ui.theme.error
-                };
-                draw_text_ex(
-                    &cost_text,
-                    x + panel_w - 50.0 - cost_dims.width,
-                    btn_y + 42.0,
-                    TextParams {
-                        font: ui.font("regular"),
-                        font_size: 14,
-                        color: cost_color,
-                        ..Default::default()
-                    },
-                );
-
-                let _buy_btn = Button::new(
-                    Rect::new(x + panel_w - 220.0, btn_y + 5.0, 100.0, 40.0),
-                    "BUY",
-                );
-                // Note: actual button interaction handled in update_upgrades
-            }
-        }
-
-        let hint = "Press ESC to return";
-        let hint_dims = measure_text(hint, ui.font("regular"), 14, 1.0);
-        draw_text_ex(
-            hint,
-            x + panel_w / 2.0 - hint_dims.width / 2.0,
-            y + panel_h - 20.0,
-            TextParams {
-                font: ui.font("regular"),
-                font_size: 14,
-                color: ui.theme.text_disabled,
-                ..Default::default()
-            },
-        );
-    }
-
     pub fn draw_achievements(&self, _assets: &AssetManager, ui: &UiManager) {
         let center = Vec2::new(screen_width() / 2.0, screen_height() / 2.0);
-        let panel_w = 800.0;
-        let panel_h = 650.0;
+        let panel_w = 800.0_f32.min(screen_width() - 40.0);
+        let panel_h = 650.0_f32.min(screen_height() - 40.0);
         let x = center.x - panel_w / 2.0;
         let y = center.y - panel_h / 2.0;
 
@@ -869,6 +816,8 @@ impl Progression {
             },
         );
 
+        draw_records_toggle(ui, panel_w, panel_h, "Statistics");
+
         let unlocked_count = self.achievements.values().filter(|a| a.unlocked).count();
         let total_count = self.achievements.len();
         let progress_text = format!("{}/{} UNLOCKED", unlocked_count, total_count);
@@ -890,20 +839,37 @@ impl Progression {
         let unique_categories: Vec<_> =
             categories.into_iter().filter(|c| seen.insert(*c)).collect();
 
-        let mut draw_y = y + 110.0;
+        let clip_top = y + 105.0;
+        let clip_bottom = y + panel_h - 16.0;
+        let mut draw_y = clip_top - self.scroll_offset;
         for category in unique_categories {
+            // skip categories whose entries are all hidden/locked
+            let has_visible = self.achievement_list.iter().any(|a| {
+                a.category == category
+                    && !(a.hidden
+                        && !self
+                            .achievements
+                            .get(a.id)
+                            .map(|p| p.unlocked)
+                            .unwrap_or(false))
+            });
+            if !has_visible {
+                continue;
+            }
             let cat_name = format!("{:?}", category).to_uppercase();
-            draw_text_ex(
-                &cat_name,
-                x + 30.0,
-                draw_y,
-                TextParams {
-                    font: ui.font("bold"),
-                    font_size: 16,
-                    color: ui.theme.primary,
-                    ..Default::default()
-                },
-            );
+            if draw_y + 20.0 >= clip_top && draw_y <= clip_bottom {
+                draw_text_ex(
+                    &cat_name,
+                    x + 30.0,
+                    draw_y,
+                    TextParams {
+                        font: ui.font("bold"),
+                        font_size: 16,
+                        color: ui.theme.primary,
+                        ..Default::default()
+                    },
+                );
+            }
             draw_y += 25.0;
 
             for ach in &self.achievement_list {
@@ -917,6 +883,14 @@ impl Progression {
                         .map(|p| p.unlocked)
                         .unwrap_or(false)
                 {
+                    continue;
+                }
+
+                // cull rows outside the scroll viewport, but keep laying out.
+                // a row whose top crossed the header line is skipped whole:
+                // no scissor rect in this immediate-mode ui, so no overlap.
+                if draw_y < clip_top || draw_y > clip_bottom {
+                    draw_y += 60.0;
                     continue;
                 }
 
@@ -964,7 +938,7 @@ impl Progression {
                 );
 
                 let name_color = if unlocked {
-                    ui.theme.text_primary
+                    INK
                 } else {
                     ui.theme.text_secondary
                 };
@@ -981,7 +955,7 @@ impl Progression {
                 );
 
                 let desc_color = if unlocked {
-                    ui.theme.text_secondary
+                    Color::new(INK.r, INK.g, INK.b, 0.72)
                 } else {
                     ui.theme.text_disabled
                 };
@@ -1018,7 +992,7 @@ impl Progression {
                         TextParams {
                             font: ui.font("bold"),
                             font_size: 14,
-                            color: ui.theme.success,
+                            color: INK,
                             ..Default::default()
                         },
                     );
@@ -1028,26 +1002,12 @@ impl Progression {
             }
             draw_y += 10.0;
         }
-
-        let hint = "Press ESC to return";
-        let hint_dims = measure_text(hint, ui.font("regular"), 14, 1.0);
-        draw_text_ex(
-            hint,
-            x + panel_w / 2.0 - hint_dims.width / 2.0,
-            y + panel_h - 20.0,
-            TextParams {
-                font: ui.font("regular"),
-                font_size: 14,
-                color: ui.theme.text_disabled,
-                ..Default::default()
-            },
-        );
     }
 
     pub fn draw_statistics(&self, _assets: &AssetManager, ui: &UiManager) {
         let center = Vec2::new(screen_width() / 2.0, screen_height() / 2.0);
-        let panel_w = 600.0;
-        let panel_h = 650.0;
+        let panel_w = 600.0_f32.min(screen_width() - 40.0);
+        let panel_h = 650.0_f32.min(screen_height() - 40.0);
         let x = center.x - panel_w / 2.0;
         let y = center.y - panel_h / 2.0;
 
@@ -1079,44 +1039,17 @@ impl Progression {
             },
         );
 
-        let stats = [
-            (
-                "Total Playtime",
-                format!("{:.1}h", self.statistics.total_playtime / 3600.0),
-            ),
-            ("Total Throws", self.statistics.total_throws.to_string()),
-            (
-                "Best Distance",
-                format!("{:.1}m", self.statistics.best_distance / 10.0),
-            ),
-            ("Best Score", self.statistics.best_score.to_string()),
-            (
-                "Highest Combo",
-                format!("x{}", self.statistics.highest_combo),
-            ),
-            ("Critical Hits", self.statistics.critical_hits.to_string()),
-            ("Perfect Throws", self.statistics.perfect_throws.to_string()),
-            (
-                "Bolts Collected",
-                self.statistics.bolts_collected.to_string(),
-            ),
-            ("Bolts Spent", self.statistics.bolts_spent.to_string()),
-            (
-                "Bosses Defeated",
-                self.statistics.bosses_defeated.to_string(),
-            ),
-            (
-                "Enemies Destroyed",
-                self.statistics.enemies_destroyed.to_string(),
-            ),
-            (
-                "Damage Dealt",
-                format!("{:.0}", self.statistics.damage_dealt),
-            ),
-        ];
+        draw_records_toggle(ui, panel_w, panel_h, "Achievements");
+
+        let stats = self.statistics_rows();
+        let clip_top = y + 100.0;
+        let clip_bottom = y + panel_h - 16.0;
 
         for (i, (label, value)) in stats.iter().enumerate() {
-            let row_y = y + 100.0 + i as f32 * 40.0;
+            let row_y = clip_top - self.scroll_offset + i as f32 * 40.0;
+            if row_y < clip_top || row_y > clip_bottom {
+                continue;
+            }
             let _label_dims = measure_text(label, ui.font("regular"), 18, 1.0);
             draw_text_ex(
                 label,
@@ -1154,20 +1087,6 @@ impl Progression {
                 );
             }
         }
-
-        let hint = "Press ESC to return";
-        let hint_dims = measure_text(hint, ui.font("regular"), 14, 1.0);
-        draw_text_ex(
-            hint,
-            x + panel_w / 2.0 - hint_dims.width / 2.0,
-            y + panel_h - 20.0,
-            TextParams {
-                font: ui.font("regular"),
-                font_size: 14,
-                color: ui.theme.text_disabled,
-                ..Default::default()
-            },
-        );
     }
 }
 
@@ -1208,7 +1127,7 @@ mod tests {
     fn upgrade_cost_grows_with_level() {
         let upgrade = Upgrade::all()
             .into_iter()
-            .find(|u| u.category == UpgradeCategory::ThrowPower)
+            .find(|u| u.category == UpgradeCategory::ThrowSpeed)
             .unwrap();
         let c0 = upgrade.cost_at_level(0);
         let c1 = upgrade.cost_at_level(1);
@@ -1223,16 +1142,19 @@ mod tests {
         let mut audio = crate::audio::AudioManager::silent_for_tests();
         let upgrade = Upgrade::all()
             .into_iter()
-            .find(|u| u.category == UpgradeCategory::ThrowPower)
+            .find(|u| u.category == UpgradeCategory::ThrowSpeed)
             .unwrap();
         let cost = upgrade.cost_at_level(0);
 
-        assert!(!prog.buy_upgrade(UpgradeCategory::ThrowPower, &mut audio)); // broke
+        assert!(!prog.buy_upgrade(UpgradeCategory::ThrowSpeed, &mut audio)); // broke
         prog.add_currency(cost);
-        assert!(prog.buy_upgrade(UpgradeCategory::ThrowPower, &mut audio));
-        assert_eq!(prog.get_upgrade_level(UpgradeCategory::ThrowPower), 1);
+        assert!(prog.buy_upgrade(UpgradeCategory::ThrowSpeed, &mut audio));
+        assert_eq!(prog.get_upgrade_level(UpgradeCategory::ThrowSpeed), 1);
         assert_eq!(prog.currency(), 0);
-        assert!(prog.get_throw_power_multiplier() > 1.0);
+        assert!(prog.get_charge_rate_multiplier() > 1.0);
+        // removed upgrade: not buyable anymore, and old save levels read as no effect
+        assert!(!prog.buy_upgrade(UpgradeCategory::ThrowPower, &mut audio));
+        assert_eq!(prog.get_effect(UpgradeCategory::ThrowPower), 0.0);
     }
 
     #[test]
@@ -1248,5 +1170,109 @@ mod tests {
         prog.add_currency(1_000_000);
         assert!(!prog.buy_upgrade(UpgradeCategory::Bounce, &mut audio));
         assert!(!prog.can_afford_upgrade(UpgradeCategory::Bounce));
+    }
+
+    #[test]
+    fn achievements_evaluate_from_progress_data() {
+        let mut prog = Progression::new();
+        let mut audio = crate::audio::AudioManager::silent_for_tests();
+        prog.save_data.total_throws = 1;
+        prog.evaluate_achievement_conditions(&mut audio);
+        assert!(prog.achievements.get("first_throw").unwrap().unlocked);
+        // repeated evaluation must not unlock again or duplicate the queue
+        prog.evaluate_achievement_conditions(&mut audio);
+        assert_eq!(prog.pending_unlocks.len(), 1);
+    }
+
+    #[test]
+    fn achievements_cover_gameplay_thresholds() {
+        let mut prog = Progression::new();
+        let mut audio = crate::audio::AudioManager::silent_for_tests();
+        prog.save_data.total_throws = 100;
+        // best_distance is horizontal pixels: 5000px == 500m
+        prog.save_data.best_distance = 5000.0;
+        prog.save_data.highest_combo = 10;
+        prog.save_data.statistics.critical_hits = 10;
+        prog.save_data.statistics.perfect_throws = 5;
+        prog.evaluate_achievement_conditions(&mut audio);
+        for id in [
+            "first_throw",
+            "throw_100",
+            "distance_500",
+            "combo_10",
+            "critical_10",
+            "perfect_5",
+        ] {
+            assert!(
+                prog.achievements.get(id).unwrap().unlocked,
+                "{id} should unlock"
+            );
+        }
+    }
+
+    #[test]
+    fn install_achievements_unlock_on_installation_complete() {
+        let mut prog = Progression::new();
+        let mut audio = crate::audio::AudioManager::silent_for_tests();
+        prog.save_data.installation_complete = true;
+        prog.evaluate_achievement_conditions(&mut audio);
+        assert!(prog.achievements.get("not_the_os").unwrap().unlocked);
+        assert!(prog.achievements.get("install_complete").unwrap().unlocked);
+    }
+
+    #[test]
+    fn distance_achievements_use_metres_not_pixels() {
+        let mut prog = Progression::new();
+        let mut audio = crate::audio::AudioManager::silent_for_tests();
+        // 999 px is 99.9m: not enough for the 100m achievement
+        prog.save_data.best_distance = 999.0;
+        prog.evaluate_achievement_conditions(&mut audio);
+        assert!(!prog.achievements.get("distance_100").unwrap().unlocked);
+        // 1000 px is exactly 100m
+        prog.save_data.best_distance = 1000.0;
+        prog.evaluate_achievement_conditions(&mut audio);
+        assert!(prog.achievements.get("distance_100").unwrap().unlocked);
+    }
+
+    #[test]
+    fn collect_all_dells_unlocks_when_all_models_owned() {
+        let mut prog = Progression::new();
+        let mut audio = crate::audio::AudioManager::silent_for_tests();
+        prog.save_data.unlocked_dells = DellModel::all();
+        prog.evaluate_achievement_conditions(&mut audio);
+        assert!(prog.achievements.get("collect_all_dells").unwrap().unlocked);
+    }
+
+    #[test]
+    fn max_upgrades_unlocks_when_all_upgrades_maxed() {
+        let mut prog = Progression::new();
+        let mut audio = crate::audio::AudioManager::silent_for_tests();
+        for u in Upgrade::all() {
+            prog.upgrades.insert(u.category, u.max_level);
+        }
+        prog.evaluate_achievement_conditions(&mut audio);
+        assert!(prog.achievements.get("max_upgrades").unwrap().unlocked);
+    }
+
+    #[test]
+    fn records_scroll_clamps_to_content_bounds() {
+        // content shorter than the viewport: no scrolling at all
+        assert_eq!(Progression::clamp_records_scroll(500.0, 100.0, 400.0), 0.0);
+        // content taller: offset clamps to the exact overflow
+        assert_eq!(
+            Progression::clamp_records_scroll(9999.0, 900.0, 500.0),
+            400.0
+        );
+        // negative offsets snap back to the top
+        assert_eq!(Progression::clamp_records_scroll(-50.0, 900.0, 500.0), 0.0);
+    }
+
+    #[test]
+    fn achievements_content_height_matches_visible_rows() {
+        let prog = Progression::new();
+        let h = prog.achievements_content_height();
+        // 11 visible achievements + 6 category headers/gaps, all positive
+        assert!(h > 11.0 * 60.0);
+        assert_eq!(prog.statistics_rows().len(), 11);
     }
 }

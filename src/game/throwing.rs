@@ -1,12 +1,13 @@
 use crate::assets::AssetManager;
 use crate::audio::AudioManager;
+use crate::game::garage::{DellModel, Equipment};
 use crate::game::progression::Progression;
 use crate::physics::{
-    calculate_throw_result, spawn_bolt_particles, spawn_impact_particles, Particle, PhysicsConfig,
-    ProjectileState,
+    calculate_throw_result, crossed_milestone, spawn_bolt_particles, spawn_impact_particles,
+    Particle, PhysicsConfig, ProjectileState, MILESTONE_STEP_M, PX_PER_METER,
 };
 use crate::settings::Settings;
-use crate::ui::{draw_rectangle_rounded, draw_rectangle_rounded_lines, Button, UiManager};
+use crate::ui::{plate, Button, UiManager, INK, PAPER, SODIUM};
 use macroquad::prelude::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +40,27 @@ pub struct ThrowingGameplay {
     return_to_menu: bool,
     paused: bool,
     pause_button: Button,
+    resume_button: Button,
+    quit_button: Button,
     upgrade_notification: Option<(String, f32)>,
+    next_milestone_m: f32,
+    milestone_toast: Option<(f32, f32)>,
+    release_heavy: bool,
+    release_sound_played: bool,
+    pub dell_model: DellModel,
+    time: f32,
+    freeze_timer: f32,
+    impact_timer: f32,
+    midair_charges: u8,
+    gliding: bool,
+    camera_zoom: f32,
+    reduced_motion: bool,
+    shake_enabled: bool,
+    eq_battery: bool,
+    eq_keyboard: bool,
+    eq_trackpad: bool,
+    eq_gpu: bool,
+    eq_ram: bool,
 }
 
 impl ThrowingGameplay {
@@ -47,9 +68,8 @@ impl ThrowingGameplay {
         let ground_y = 550.0;
         let start_pos = Vec2::new(150.0, ground_y - 50.0);
 
-        let pause_button = Button::new(Rect::new(screen_width() - 60.0, 20.0, 40.0, 40.0), "||")
-            .icon("⏸".to_string())
-            .ghost();
+        let pause_button =
+            Button::new(Rect::new(screen_width() - 80.0, 64.0, 56.0, 44.0), "").ghost();
 
         Self {
             phase: ThrowPhase::Aiming,
@@ -71,8 +91,58 @@ impl ThrowingGameplay {
             return_to_menu: false,
             paused: false,
             pause_button,
+            resume_button: Button::new(Rect::new(0.0, 0.0, 10.0, 10.0), "Resume"),
+            quit_button: Button::new(Rect::new(0.0, 0.0, 10.0, 10.0), "Quit to title"),
             upgrade_notification: None,
+            next_milestone_m: MILESTONE_STEP_M,
+            milestone_toast: None,
+            release_heavy: false,
+            release_sound_played: false,
+            dell_model: DellModel::Classic,
+            time: 0.0,
+            freeze_timer: 0.0,
+            impact_timer: 0.0,
+            midair_charges: 0,
+            gliding: false,
+            camera_zoom: 1.0,
+            reduced_motion: false,
+            shake_enabled: true,
+            eq_battery: false,
+            eq_keyboard: false,
+            eq_trackpad: false,
+            eq_gpu: false,
+            eq_ram: false,
         }
+    }
+
+    fn is_classic(&self) -> bool {
+        self.dell_model.is_tower()
+    }
+
+    fn camera(&self) -> Camera2D {
+        let shake = if self.shake_enabled && !self.reduced_motion && self.screen_shake > 0.0 {
+            vec2(
+                rand::gen_range(-1.0, 1.0) * self.screen_shake,
+                rand::gen_range(-1.0, 1.0) * self.screen_shake,
+            )
+        } else {
+            Vec2::ZERO
+        };
+        // macroquad zoom is NDC (2/extent), not a scale factor. three screenshots of pure sky taught us this.
+        let view_w = screen_width() / self.camera_zoom;
+        let view_h = screen_height() / self.camera_zoom;
+        Camera2D {
+            target: vec2(
+                screen_width() / 2.0 + self.camera_offset.x + shake.x,
+                screen_height() / 2.0 + shake.y,
+            ),
+            zoom: vec2(2.0 / view_w, 2.0 / view_h),
+            ..Default::default()
+        }
+    }
+
+    fn world_mouse(&self) -> Vec2 {
+        self.camera().screen_to_world(Vec2::from(mouse_position()))
     }
 
     pub fn reset_for_story(&mut self) {
@@ -87,6 +157,11 @@ impl ThrowingGameplay {
         self.combo = 0;
         self.return_to_menu = false;
         self.paused = false;
+        self.freeze_timer = 0.0;
+        self.impact_timer = 0.0;
+        self.midair_charges = 0;
+        self.gliding = false;
+        self.camera_zoom = 1.0;
     }
 
     pub fn reset_for_endless(&mut self) {
@@ -102,23 +177,75 @@ impl ThrowingGameplay {
         settings: &Settings,
     ) {
         if self.paused {
-            self.pause_button.rect = Rect::new(screen_width() - 60.0, 20.0, 40.0, 40.0);
-            if self
-                .pause_button
-                .update(dt, Vec2::new(mouse_position().0, mouse_position().1))
-            {
+            self.pause_button.rect = Rect::new(screen_width() - 80.0, 64.0, 56.0, 44.0);
+            self.resume_button.rect = Rect::new(
+                screen_width() / 2.0 - 150.0,
+                screen_height() / 2.0 + 38.0,
+                140.0,
+                44.0,
+            );
+            self.quit_button.rect = Rect::new(
+                screen_width() / 2.0 + 10.0,
+                screen_height() / 2.0 + 38.0,
+                140.0,
+                44.0,
+            );
+            let mouse = Vec2::from(mouse_position());
+            // second ESC leaves the throw. the pause plate is not a prison.
+            if settings.controls.menu_key.pressed() {
                 self.paused = false;
+                self.return_to_menu = true;
+                return;
+            }
+            if self.pause_button.update(dt, mouse) || self.resume_button.update(dt, mouse) {
+                self.paused = false;
+            }
+            if self.quit_button.update(dt, mouse) {
+                self.paused = false;
+                self.return_to_menu = true;
             }
             return;
         }
 
-        self.pause_button.rect = Rect::new(screen_width() - 60.0, 20.0, 40.0, 40.0);
+        self.pause_button.rect = Rect::new(screen_width() - 80.0, 64.0, 56.0, 44.0);
+        self.reduced_motion = settings.reduced_motion();
+        self.shake_enabled = settings.screen_shake_enabled();
+        self.time += dt;
+        if self.impact_timer > 0.0 {
+            self.impact_timer -= dt;
+        }
+        if self.freeze_timer > 0.0 {
+            self.freeze_timer -= dt;
+            return;
+        }
 
         if self.screen_shake_timer > 0.0 {
             self.screen_shake_timer -= dt;
             self.screen_shake = self.screen_shake_timer * 12.0;
         } else {
             self.screen_shake = 0.0;
+        }
+        if !self.shake_enabled || self.reduced_motion {
+            self.screen_shake = 0.0;
+            self.screen_shake_timer = 0.0;
+        }
+        {
+            let eq = &progression.save_data.equipped_equipment;
+            self.config.charge_rate = if eq.contains(&Equipment::CoolingPad) {
+                1.15
+            } else {
+                1.0
+            };
+            self.config.max_charge_time = if eq.contains(&Equipment::SSDUpgrade) {
+                2.0 * 0.85
+            } else {
+                2.0
+            };
+            self.eq_battery = eq.contains(&Equipment::BatteryPack);
+            self.eq_keyboard = eq.contains(&Equipment::MechanicalKeyboard);
+            self.eq_trackpad = eq.contains(&Equipment::TrackpadEnhancer);
+            self.eq_gpu = eq.contains(&Equipment::ExternalGPU);
+            self.eq_ram = eq.contains(&Equipment::RAMUpgrade);
         }
 
         if let Some((_, timer)) = &mut self.upgrade_notification {
@@ -127,34 +254,63 @@ impl ThrowingGameplay {
                 self.upgrade_notification = None;
             }
         }
+        if let Some((_, timer)) = &mut self.milestone_toast {
+            *timer -= dt;
+            if *timer <= 0.0 {
+                self.milestone_toast = None;
+            }
+        }
+
+        // pause icon and ESC/P work in every phase. the icon click is consumed
+        // here, before charge input can steal it and throw again.
+        if self.pause_button.update(dt, Vec2::from(mouse_position()))
+            || settings.controls.pause_key.pressed()
+            || settings.controls.menu_key.pressed()
+        {
+            self.paused = true;
+            return;
+        }
 
         match self.phase {
             ThrowPhase::Aiming => self.update_aiming(dt, settings, audio),
             ThrowPhase::Charging => self.update_charging(dt, audio, settings),
             ThrowPhase::Throwing => self.update_throwing(dt, audio),
             ThrowPhase::Flying => self.update_flying(dt, progression, audio, settings),
-            ThrowPhase::Landed => self.update_landed(dt, progression, audio),
+            ThrowPhase::Landed => self.update_landed(dt, progression, audio, settings),
             ThrowPhase::Result => self.update_result(dt, settings),
         }
 
         self.update_particles(dt);
+        let cap = settings.particle_cap();
+        if self.particles.len() > cap {
+            self.particles.truncate(cap);
+        }
         self.update_camera(dt);
     }
 
     fn update_aiming(&mut self, _dt: f32, settings: &Settings, audio: &mut AudioManager) {
-        let mouse = mouse_position();
-        let dx = mouse.0 - self.start_pos.x;
-        let dy = mouse.1 - self.start_pos.y;
-        self.aim_angle = dy.atan2(dx).clamp(-1.4, -0.1);
+        let mouse = self.world_mouse();
+        let dx = mouse.x - self.start_pos.x;
+        let dy = mouse.y - self.start_pos.y;
+        let raw = dy.atan2(dx);
+        let sens = settings.controls.mouse_sensitivity;
+        // trackpad enhancer calms the gain; keyboard rig smooths the chase
+        let gain = if self.eq_trackpad {
+            1.0 + (sens - 1.0) * 0.5
+        } else {
+            sens
+        };
+        let target = (-0.7 + (raw + 0.7) * gain).clamp(-1.4, -0.1);
+        if self.eq_keyboard {
+            self.aim_angle += (target - self.aim_angle) * 0.35;
+        } else {
+            self.aim_angle = target;
+        }
 
         if settings.controls.throw_key.down() {
             self.phase = ThrowPhase::Charging;
             self.charge_time = 0.0;
             audio.play_sound("menu_select");
-        }
-
-        if settings.controls.pause_key.pressed() || settings.controls.menu_key.pressed() {
-            self.paused = true;
         }
     }
 
@@ -162,10 +318,23 @@ impl ThrowingGameplay {
         self.charge_time += dt * self.config.charge_rate;
         self.charge = (self.charge_time / self.config.max_charge_time).min(1.0);
 
-        let mouse = mouse_position();
-        let dx = mouse.0 - self.start_pos.x;
-        let dy = mouse.1 - self.start_pos.y;
-        self.aim_angle = dy.atan2(dx).clamp(-1.4, -0.1);
+        let mouse = self.world_mouse();
+        let dx = mouse.x - self.start_pos.x;
+        let dy = mouse.y - self.start_pos.y;
+        let raw = dy.atan2(dx);
+        let sens = settings.controls.mouse_sensitivity;
+        // trackpad enhancer calms the gain; keyboard rig smooths the chase
+        let gain = if self.eq_trackpad {
+            1.0 + (sens - 1.0) * 0.5
+        } else {
+            sens
+        };
+        let target = (-0.7 + (raw + 0.7) * gain).clamp(-1.4, -0.1);
+        if self.eq_keyboard {
+            self.aim_angle += (target - self.aim_angle) * 0.35;
+        } else {
+            self.aim_angle = target;
+        }
 
         if settings.controls.throw_key.released() {
             self.phase = ThrowPhase::Throwing;
@@ -176,7 +345,7 @@ impl ThrowingGameplay {
         }
     }
 
-    fn update_throwing(&mut self, _dt: f32, audio: &mut AudioManager) {
+    fn update_throwing(&mut self, _dt: f32, _audio: &mut AudioManager) {
         let force = self.config.min_throw_force
             + (self.config.max_throw_force - self.config.min_throw_force) * self.charge;
         let mass = 2.5;
@@ -191,12 +360,20 @@ impl ThrowingGameplay {
             width,
             height,
         ));
+        self.next_milestone_m = MILESTONE_STEP_M;
+        self.milestone_toast = None;
         self.phase = ThrowPhase::Flying;
+        self.midair_charges = if self.eq_battery { 2 } else { 1 };
+        self.gliding = false;
         self.throw_count += 1;
+        let release_charge = self.charge;
         self.charge = 0.0;
         self.charge_time = 0.0;
 
-        audio.play_sound_with_volume("throw", 0.8);
+        // no launch whoosh: the throw recordings belong to the touchdown.
+        // remember which twin this throw earned and play it on first contact below.
+        self.release_heavy = release_charge >= 0.85;
+        self.release_sound_played = false;
         self.trigger_screen_shake(0.3);
     }
 
@@ -205,23 +382,59 @@ impl ThrowingGameplay {
         dt: f32,
         _progression: &mut Progression,
         audio: &mut AudioManager,
-        _settings: &Settings,
+        settings: &Settings,
     ) {
         let mut bounce_started = false;
+        let classic = self.is_classic();
         if let Some(proj) = &mut self.projectile {
-            let prev_bouncing = proj.bouncing;
+            // one mid-air verb per throw. the dell only gets so many favors.
+            if self.midair_charges > 0 && settings.controls.throw_key.pressed() {
+                self.midair_charges -= 1;
+                if classic {
+                    proj.velocity.y -= 420.0;
+                } else {
+                    self.gliding = true;
+                }
+                if classic {
+                    audio.play_sound("menu_navigate");
+                }
+            }
+            if self.gliding && !proj.bouncing {
+                if settings.controls.throw_key.down() {
+                    proj.velocity.y = proj.velocity.y.min(180.0);
+                } else {
+                    self.gliding = false;
+                }
+            }
             proj.update(dt, &self.config, self.ground_y);
+            if let Some(m) = crossed_milestone(proj.distance_metres(), &mut self.next_milestone_m) {
+                self.milestone_toast = Some((m, 1.6));
+            }
 
-            if proj.bouncing && !prev_bouncing {
-                audio.play_sound_with_volume("bounce", 0.6);
+            if proj.bounced_this_update {
+                if !self.release_sound_played {
+                    // first touchdown: this is where the throw sound lives now.
+                    // 2.wav is clipping at the source, so it gets the tamer gain.
+                    if self.release_heavy {
+                        audio.play_sound_with_volume("throw_heavy", 0.35);
+                    } else {
+                        audio.play_sound_with_volume("throw", 0.8);
+                    }
+                    self.release_sound_played = true;
+                } else {
+                    audio.play_sound_with_volume("bounce", 0.6);
+                }
+                let count = if self.eq_gpu { 12 } else { 8 };
                 let parts = spawn_impact_particles(
                     proj.position,
                     proj.velocity,
                     Color::new(0.8, 0.6, 0.3, 1.0),
-                    8,
+                    count,
                 );
                 self.particles.extend(parts);
                 bounce_started = true;
+                self.impact_timer = 0.2;
+                self.gliding = false;
             }
 
             if !proj.is_moving() && !proj.bouncing {
@@ -235,7 +448,13 @@ impl ThrowingGameplay {
         }
     }
 
-    fn update_landed(&mut self, _dt: f32, progression: &mut Progression, audio: &mut AudioManager) {
+    fn update_landed(
+        &mut self,
+        _dt: f32,
+        progression: &mut Progression,
+        audio: &mut AudioManager,
+        settings: &Settings,
+    ) {
         if let Some(proj) = self.projectile {
             let charge_ratio = self.charge_time / self.config.max_charge_time;
             let result = calculate_throw_result(&proj, &self.config, charge_ratio);
@@ -255,11 +474,17 @@ impl ThrowingGameplay {
                 bolts_earned = (bolts_earned as f32 * 1.5) as u64;
                 score_multiplier *= 1.5;
                 self.upgrade_notification = Some(("PERFECT THROW!".to_string(), 2.0));
+                if !settings.reduced_motion() {
+                    self.freeze_timer = 0.08;
+                }
             }
 
             self.combo += 1;
             let combo_bonus = (self.combo as f32 * 0.1).min(2.0);
             bolts_earned = (bolts_earned as f32 * (1.0 + combo_bonus)) as u64;
+            if self.eq_ram {
+                bolts_earned = (bolts_earned as f32 * 1.1) as u64;
+            }
 
             progression.add_currency(bolts_earned);
             progression.record_throw(proj.total_distance, bolts_earned, self.combo, "standard");
@@ -271,11 +496,13 @@ impl ThrowingGameplay {
                 progression.record_perfect_throw();
             }
 
+            audio.play_sound_with_volume("impact_heavy", 0.7);
             audio.play_sound_with_volume("coin", 0.5);
             self.trigger_screen_shake(0.2);
 
+            let bolt_count = if self.eq_gpu { 18 } else { 12 };
             let bolt_parts =
-                spawn_bolt_particles(proj.position, 12, Color::new(1.0, 0.85, 0.2, 1.0));
+                spawn_bolt_particles(proj.position, bolt_count, Color::new(1.0, 0.85, 0.2, 1.0));
             self.particles.extend(bolt_parts);
 
             self.last_throw_result = Some(result);
@@ -302,56 +529,118 @@ impl ThrowingGameplay {
     }
 
     fn update_camera(&mut self, dt: f32) {
-        let target_x = self.camera_offset.x;
-        self.camera_offset.x += (target_x - self.camera_offset.x) * dt * 5.0;
+        if let Some(proj) = &self.projectile {
+            let tx = (proj.position.x - 300.0).max(0.0);
+            self.camera_offset.x += (tx - self.camera_offset.x) * (dt * 5.0).min(1.0);
+        } else {
+            self.camera_offset.x += (0.0 - self.camera_offset.x) * (dt * 5.0).min(1.0);
+        }
+        let zoom_target = if self.reduced_motion {
+            1.0
+        } else if let Some(proj) = &self.projectile {
+            (900.0 / (900.0 + proj.position.x * 0.35)).clamp(0.6, 1.0)
+        } else {
+            1.0
+        };
+        self.camera_zoom += (zoom_target - self.camera_zoom) * (dt * 3.0).min(1.0);
     }
 
     pub fn draw(&self, assets: &AssetManager, ui: &UiManager, progression: &Progression) {
-        let _shake_offset = ui.get_screen_shake_offset();
-
-        draw_rectangle(
-            0.0,
-            0.0,
-            screen_width(),
-            screen_height(),
-            ui.theme.background,
-        );
-
-        self.draw_background(assets, ui);
-        self.draw_ground(ui);
+        let cam = self.camera();
+        set_camera(&cam);
+        self.draw_background_world(assets);
+        self.draw_ground_world(assets, ui);
         self.draw_particles();
-
         if let Some(proj) = &self.projectile {
-            self.draw_projectile(assets, proj);
+            self.draw_projectile(assets, proj, &progression.save_data.equipped_cosmetics);
+        } else if matches!(self.phase, ThrowPhase::Aiming | ThrowPhase::Charging) {
+            self.draw_held_dell(assets, &progression.save_data.equipped_cosmetics);
         }
-
         self.draw_aim_line(ui);
-        self.draw_charge_meter(ui);
-        self.draw_hud(ui, progression);
+        self.draw_charge_arc(ui);
+        set_default_camera();
+
+        self.draw_hud(assets, ui, progression);
 
         if let Some(result) = &self.last_throw_result {
             self.draw_result(ui, result);
         }
-
         if let Some((text, timer)) = &self.upgrade_notification {
             self.draw_notification(ui, text, *timer);
         }
-
-        self.pause_button.draw(&ui.theme, ui.font("bold"), 16.0);
+        if self.paused {
+            draw_rectangle(
+                0.0,
+                0.0,
+                screen_width(),
+                screen_height(),
+                Color::new(INK.r, INK.g, INK.b, 0.6),
+            );
+            let panel = Rect::new(
+                screen_width() / 2.0 - 180.0,
+                screen_height() / 2.0 - 95.0,
+                360.0,
+                190.0,
+            );
+            plate(panel, 16.0, crate::ui::PANEL, 3.0);
+            let t = "PAUSED";
+            let d = measure_text(t, ui.font("condensed-bold"), 40, 1.0);
+            draw_text_ex(
+                t,
+                panel.center().x - d.width / 2.0,
+                panel.center().y - 6.0,
+                TextParams {
+                    font: ui.font("condensed-bold"),
+                    font_size: 40,
+                    color: PAPER,
+                    ..Default::default()
+                },
+            );
+            self.resume_button
+                .draw(&ui.theme, ui.font("condensed-bold"), 20.0);
+            self.quit_button
+                .draw(&ui.theme, ui.font("condensed-bold"), 20.0);
+        }
     }
 
-    fn draw_background(&self, assets: &AssetManager, _ui: &UiManager) {
-        if let Some(bg) = assets.get("background_gameplay") {
-            let scale = screen_height() / bg.height();
-            let offset_x = -(self.camera_offset.x * 0.3) % (bg.width() * scale);
+    fn draw_background_world(&self, assets: &AssetManager) {
+        let cam = self.camera();
+        let view_h = screen_height() / self.camera_zoom;
+        let view_w = screen_width() / self.camera_zoom;
+        let top = cam.target.y - view_h / 2.0;
+        let left = cam.target.x - view_w / 2.0;
+        if let Some(tex) = assets.art("bg_throw_carpark") {
+            // anchor the painted horizon (76.4% of the image) to the physics ground
+            let tile_h = view_h;
+            let tile_w = tile_h * (tex.width() / tex.height());
+            let y = self.ground_y - tile_h * 0.764;
+            let par = (self.camera_offset.x * 0.25) % tile_w;
+            let mut x = left - par - tile_w;
+            while x < left + view_w {
+                draw_texture_ex(
+                    tex,
+                    x,
+                    y,
+                    Color::new(1.0, 1.0, 1.0, 1.0),
+                    DrawTextureParams {
+                        dest_size: Some(vec2(tile_w, tile_h)),
+                        ..Default::default()
+                    },
+                );
+                x += tile_w;
+            }
+        } else if let Some(bg) = assets.get("background_gameplay") {
+            let scale = view_h / bg.height();
+            let tile_w = bg.width() * scale;
+            let off = -((self.camera_offset.x * 0.3) % tile_w);
             for i in -1..=2 {
                 draw_texture_ex(
                     bg,
-                    offset_x + i as f32 * bg.width() * scale,
-                    0.0,
+                    left + off + i as f32 * tile_w,
+                    top,
                     Color::new(0.4, 0.4, 0.45, 1.0),
                     DrawTextureParams {
-                        dest_size: Some(Vec2::new(bg.width() * scale, screen_height())),
+                        dest_size: Some(vec2(tile_w, view_h)),
                         ..Default::default()
                     },
                 );
@@ -359,195 +648,327 @@ impl ThrowingGameplay {
         }
     }
 
-    fn draw_ground(&self, ui: &UiManager) {
-        let ground_rect = Rect::new(
-            -self.camera_offset.x,
-            self.ground_y,
-            screen_width() + self.camera_offset.x * 2.0,
-            screen_height() - self.ground_y,
-        );
+    fn draw_ground_world(&self, assets: &AssetManager, _ui: &UiManager) {
+        let cam = self.camera();
+        let view_w = screen_width() / self.camera_zoom;
+        let view_h = screen_height() / self.camera_zoom;
+        let left = cam.target.x - view_w / 2.0;
         draw_rectangle(
-            ground_rect.x,
-            ground_rect.y,
-            ground_rect.w,
-            ground_rect.h,
-            ui.theme.surface,
-        );
-
-        for i in 0..20 {
-            let x = -self.camera_offset.x + i as f32 * 80.0;
-            let y = self.ground_y + (rand::gen_range(0.0, 1.0) * 10.0) as f32;
-            draw_circle(
-                x,
-                y,
-                rand::gen_range(1.0, 3.0),
-                Color::new(0.3, 0.3, 0.35, 1.0),
-            );
-        }
-
-        draw_line(
-            -self.camera_offset.x,
+            left - 100.0,
             self.ground_y,
-            screen_width() - self.camera_offset.x,
+            view_w + 200.0,
+            view_h,
+            Color::new(0.141, 0.114, 0.271, 0.55),
+        );
+        draw_line(
+            left - 100.0,
+            self.ground_y,
+            left + view_w + 100.0,
             self.ground_y,
             3.0,
-            ui.theme.border,
+            INK,
         );
+        // distance posts: every 10 m of real travel from the launch point.
+        // drawn in world space, so the camera can zoom all it wants without lying.
+        {
+            let step_px = MILESTONE_STEP_M * PX_PER_METER;
+            let first_m = ((left - self.start_pos.x) / step_px).ceil() * MILESTONE_STEP_M;
+            let mut m = first_m.max(MILESTONE_STEP_M);
+            loop {
+                let wx = self.start_pos.x + m * PX_PER_METER;
+                if wx > left + view_w + 100.0 {
+                    break;
+                }
+                let tall = (m as u32) % 50 == 0;
+                let post_h = if tall { 64.0 } else { 44.0 };
+                draw_rectangle(wx - 2.0, self.ground_y - post_h, 4.0, post_h, SODIUM);
+                draw_rectangle(wx - 2.0, self.ground_y - post_h, 4.0, 3.0, INK);
+                let label = format!("{m:.0} m");
+                let dims = measure_text(&label, _ui.font("condensed-bold"), 20, 1.0);
+                draw_text_ex(
+                    &label,
+                    wx - dims.width / 2.0,
+                    self.ground_y - post_h - 8.0,
+                    TextParams {
+                        font: _ui.font("condensed-bold"),
+                        font_size: 20,
+                        color: PAPER,
+                        ..Default::default()
+                    },
+                );
+                m += MILESTONE_STEP_M;
+            }
+        }
+        // previous throwers' problems, lying around as scenery
+        for wx in [750.0, 1500.0, 2400.0] {
+            if wx > left - 200.0 && wx < left + view_w + 200.0 {
+                assets.draw_art_sized(
+                    "dell_tower_ko",
+                    vec2(wx, self.ground_y - 26.0),
+                    0.33,
+                    1.35,
+                    Color::new(1.0, 1.0, 1.0, 1.0),
+                );
+            }
+        }
     }
 
-    fn draw_projectile(&self, assets: &AssetManager, proj: &ProjectileState) {
-        let screen_pos = Vec2::new(proj.position.x - self.camera_offset.x, proj.position.y);
-        assets.draw_dell(
-            "main",
-            screen_pos,
-            proj.rotation,
-            1.0,
+    fn hand_pos(&self) -> Vec2 {
+        vec2(self.start_pos.x + 54.0, self.ground_y - 165.0)
+    }
+
+    fn draw_held_dell(&self, assets: &AssetManager, cosmetics: &[crate::game::garage::Cosmetic]) {
+        let (dw, dh) = if self.is_classic() {
+            (92.0, 137.0)
+        } else {
+            (120.0, 102.0)
+        };
+        let mut held_center = vec2(self.start_pos.x + 46.0, self.ground_y - 118.0);
+        if self.phase == ThrowPhase::Charging && self.charge > 0.9 && !self.reduced_motion {
+            held_center.x += (self.time * 40.0).sin() * 2.0;
+        }
+        assets.draw_dell_sprite(
+            self.dell_model,
+            crate::assets::DellMood::Calm,
+            held_center,
+            vec2(dw, dh),
+            self.aim_angle * 0.35,
             Color::new(1.0, 1.0, 1.0, 1.0),
         );
+        assets.draw_cosmetic_overlay(cosmetics, held_center, vec2(dw, dh));
+    }
+
+    fn draw_projectile(
+        &self,
+        assets: &AssetManager,
+        proj: &ProjectileState,
+        cosmetics: &[crate::game::garage::Cosmetic],
+    ) {
+        let (mut dw, mut dh) = if self.is_classic() {
+            (110.0, 164.0)
+        } else {
+            (150.0, 127.0)
+        };
+        if self.impact_timer > 0.0 {
+            let phase = if self.impact_timer > 0.12 {
+                1.0
+            } else {
+                self.impact_timer / 0.12
+            };
+            dw *= 1.0 + 0.25 * phase;
+            dh *= 1.0 - 0.25 * phase;
+        }
+        let mood = match self.phase {
+            ThrowPhase::Landed | ThrowPhase::Result => crate::assets::DellMood::Ko,
+            _ if proj.bouncing => crate::assets::DellMood::Calm,
+            _ => crate::assets::DellMood::Panic,
+        };
+        let center = vec2(proj.position.x, proj.position.y - (dh - proj.height) / 2.0);
+        assets.draw_dell_sprite(
+            self.dell_model,
+            mood,
+            center,
+            vec2(dw, dh),
+            proj.rotation,
+            Color::new(1.0, 1.0, 1.0, 1.0),
+        );
+        assets.draw_cosmetic_overlay(cosmetics, center, vec2(dw, dh));
     }
 
     fn draw_aim_line(&self, ui: &UiManager) {
-        if self.phase == ThrowPhase::Aiming || self.phase == ThrowPhase::Charging {
-            let len = 150.0 + self.charge * 200.0;
-            let end = Vec2::new(
-                self.start_pos.x + self.aim_angle.cos() * len - self.camera_offset.x,
-                self.start_pos.y + self.aim_angle.sin() * len,
+        if !matches!(self.phase, ThrowPhase::Aiming | ThrowPhase::Charging) {
+            return;
+        }
+        let from = self.hand_pos();
+        let len = 150.0 + self.charge * 200.0;
+        let segments = 20;
+        for i in 0..segments {
+            let t = i as f32 / segments as f32;
+            let nt = (i + 1) as f32 / segments as f32;
+            let a = vec2(
+                from.x + self.aim_angle.cos() * len * t,
+                from.y + self.aim_angle.sin() * len * t,
             );
+            let b = vec2(
+                from.x + self.aim_angle.cos() * len * nt,
+                from.y + self.aim_angle.sin() * len * nt,
+            );
+            let alpha = (1.0 - t * 0.7) * 0.7;
+            let c = ui.theme.primary;
+            draw_line(a.x, a.y, b.x, b.y, 3.0, Color::new(c.r, c.g, c.b, alpha));
+        }
+        let end = vec2(
+            from.x + self.aim_angle.cos() * len,
+            from.y + self.aim_angle.sin() * len,
+        );
+        draw_circle(end.x, end.y, 6.0, ui.theme.primary);
+    }
 
-            let segments = 20;
-            for i in 0..segments {
-                let t = i as f32 / segments as f32;
-                let next_t = (i + 1) as f32 / segments as f32;
-                let start = Vec2::new(
-                    self.start_pos.x + self.aim_angle.cos() * len * t - self.camera_offset.x,
-                    self.start_pos.y + self.aim_angle.sin() * len * t,
-                );
-                let next = Vec2::new(
-                    self.start_pos.x + self.aim_angle.cos() * len * next_t - self.camera_offset.x,
-                    self.start_pos.y + self.aim_angle.sin() * len * next_t,
-                );
-
-                let alpha = 1.0 - t * 0.7;
-                let color = Color::new(
-                    ui.theme.primary.r,
-                    ui.theme.primary.g,
-                    ui.theme.primary.b,
-                    alpha * 0.6,
-                );
-                draw_line(start.x, start.y, next.x, next.y, 3.0 - t * 2.0, color);
-            }
-
-            draw_circle(end.x, end.y, 6.0, ui.theme.primary);
+    fn draw_charge_arc(&self, ui: &UiManager) {
+        if self.phase != ThrowPhase::Charging {
+            return;
+        }
+        let center = vec2(self.start_pos.x + 46.0, self.ground_y - 118.0);
+        let radius = 120.0;
+        let start_a = -2.4;
+        let end_a = -0.7;
+        let color = if self.charge > 0.95 {
+            ui.theme.warning
+        } else {
+            ui.theme.primary
+        };
+        let steps = 24;
+        let upto = (steps as f32 * self.charge) as usize;
+        for i in 0..upto.min(steps) {
+            let a1 = start_a + (end_a - start_a) * i as f32 / steps as f32;
+            let a2 = start_a + (end_a - start_a) * (i + 1) as f32 / steps as f32;
+            draw_line(
+                center.x + a1.cos() * radius,
+                center.y + a1.sin() * radius,
+                center.x + a2.cos() * radius,
+                center.y + a2.sin() * radius,
+                5.0,
+                color,
+            );
         }
     }
 
-    fn draw_charge_meter(&self, ui: &UiManager) {
-        if self.phase == ThrowPhase::Charging {
-            let meter_w = 200.0;
-            let meter_h = 20.0;
-            let x = self.start_pos.x - meter_w / 2.0 - self.camera_offset.x;
-            let y = self.start_pos.y - 60.0;
+    // top-left distance block: every row derives from the one above it, so the
+    // label, value, milestone toast and notification can never collide at any
+    // window size or digit count
+    fn hud_block() -> (f32, f32, f32, f32) {
+        // (label baseline, value baseline, toast baseline, block bottom)
+        let margin = 24.0;
+        let label_size = 15.0;
+        let value_size = 48.0;
+        let toast_size = 24.0;
+        let label_y = margin + label_size;
+        let value_y = label_y + 10.0 + value_size * 0.8;
+        let toast_y = value_y + 10.0 + toast_size;
+        (label_y, value_y, toast_y, toast_y + 6.0)
+    }
 
-            draw_rectangle_rounded(Rect::new(x, y, meter_w, meter_h), 0.5, 8, ui.theme.surface);
-            draw_rectangle_rounded_lines(
-                Rect::new(x, y, meter_w, meter_h),
-                0.5,
-                8,
-                2.0,
-                ui.theme.border,
-            );
-
-            let fill_w = meter_w * self.charge;
-            let fill_color = if self.charge > 0.95 {
-                ui.theme.warning
-            } else {
-                ui.theme.primary
-            };
-            draw_rectangle_rounded(Rect::new(x, y, fill_w, meter_h), 0.5, 8, fill_color);
-
-            let label = if self.charge > 0.95 {
-                "MAX POWER!"
-            } else {
-                "CHARGING..."
-            };
-            let label_dims = measure_text(label, ui.font("bold"), 14, 1.0);
+    fn draw_hud(&self, assets: &AssetManager, ui: &UiManager, progression: &Progression) {
+        let (label_y, value_y, toast_y, _) = Self::hud_block();
+        draw_text_ex(
+            "DISTANCE",
+            24.0,
+            label_y,
+            TextParams {
+                font: ui.font("condensed-bold"),
+                font_size: 15,
+                color: ui.theme.text_secondary,
+                ..Default::default()
+            },
+        );
+        let dist_text = if let Some(proj) = &self.projectile {
+            format!("{:.1} m", proj.distance_metres())
+        } else {
+            "0.0 m".to_string()
+        };
+        draw_text_ex(
+            &dist_text,
+            24.0,
+            value_y,
+            TextParams {
+                font: ui.font("condensed-bold"),
+                font_size: 48,
+                color: PAPER,
+                ..Default::default()
+            },
+        );
+        if let Some((m, timer)) = &self.milestone_toast {
+            let alpha = (timer / 1.6).clamp(0.0, 1.0);
             draw_text_ex(
-                label,
-                x + meter_w / 2.0 - label_dims.width / 2.0,
-                y + meter_h / 2.0 + 5.0,
+                &format!("{m:.0} m"),
+                24.0,
+                toast_y,
                 TextParams {
-                    font: ui.font("bold"),
-                    font_size: 14,
-                    color: ui.theme.text_primary,
+                    font: ui.font("condensed-bold"),
+                    font_size: 24,
+                    color: Color::new(SODIUM.r, SODIUM.g, SODIUM.b, alpha),
                     ..Default::default()
                 },
             );
         }
-    }
 
-    fn draw_hud(&self, ui: &UiManager, progression: &Progression) {
-        let padding = 20.0;
-        let y = 20.0;
-
-        let throws_text = format!("THROWS: {}", self.throw_count);
-        draw_text_ex(
-            &throws_text,
-            padding,
-            y + 24.0,
-            TextParams {
-                font: ui.font("bold"),
-                font_size: 18,
-                color: ui.theme.text_primary,
-                ..Default::default()
-            },
-        );
-
-        let bolts_text = format!("BOLTS: {}", progression.currency());
-        let bolts_dims = measure_text(&bolts_text, ui.font("bold"), 18, 1.0);
+        let bw = 180.0;
+        let bx = screen_width() - 24.0 - bw;
+        let brect = Rect::new(bx, 16.0, bw, 44.0);
+        plate(brect, 10.0, INK, 3.0);
+        if let Some(tex) = assets.art("icon_bolt") {
+            let d = vec2(24.0, 24.0);
+            draw_texture_ex(
+                tex,
+                brect.x + 12.0,
+                brect.center().y - d.y / 2.0,
+                SODIUM,
+                DrawTextureParams {
+                    dest_size: Some(d),
+                    ..Default::default()
+                },
+            );
+        }
+        let bolts_text = format!("{}", progression.currency());
+        let bd = measure_text(&bolts_text, ui.font("condensed-bold"), 26, 1.0);
         draw_text_ex(
             &bolts_text,
-            screen_width() - padding - bolts_dims.width,
-            y + 24.0,
+            brect.right() - 14.0 - bd.width,
+            brect.center().y + 9.0,
             TextParams {
-                font: ui.font("bold"),
-                font_size: 18,
-                color: ui.theme.primary,
+                font: ui.font("condensed-bold"),
+                font_size: 26,
+                color: PAPER,
                 ..Default::default()
             },
         );
 
+        // pause plate below bolts; rect must match pause_button exactly or clicks land on air
+        let prect = self.pause_button.rect;
+        let hovered = prect.contains(Vec2::from(mouse_position()));
+        plate(prect, 10.0, if hovered { PAPER } else { INK }, 3.0);
+        if let Some(tex) = assets.art("icon_pause") {
+            let d = vec2(24.0, 24.0);
+            draw_texture_ex(
+                tex,
+                prect.center().x - d.x / 2.0,
+                prect.center().y - d.y / 2.0,
+                if hovered { INK } else { ui.theme.primary },
+                DrawTextureParams {
+                    dest_size: Some(d),
+                    ..Default::default()
+                },
+            );
+        }
+
+        let throws_text = format!("THROWS {}", self.throw_count);
+        draw_text_ex(
+            &throws_text,
+            24.0,
+            screen_height() - 24.0,
+            TextParams {
+                font: ui.font("condensed-bold"),
+                font_size: 22,
+                color: PAPER,
+                ..Default::default()
+            },
+        );
         if self.combo > 1 {
             let combo_text = format!("COMBO x{}", self.combo);
-            let combo_dims = measure_text(&combo_text, ui.font("bold"), 24, 1.0);
+            let cd = measure_text(&combo_text, ui.font("condensed-bold"), 24, 1.0);
             draw_text_ex(
                 &combo_text,
-                screen_width() / 2.0 - combo_dims.width / 2.0,
-                y + 30.0,
+                24.0,
+                screen_height() - 58.0,
                 TextParams {
-                    font: ui.font("bold"),
+                    font: ui.font("condensed-bold"),
                     font_size: 24,
                     color: ui.theme.warning,
                     ..Default::default()
                 },
             );
+            let _ = cd;
         }
-
-        let distance_text = if let Some(proj) = &self.projectile {
-            format!("DIST: {:.1}m", proj.total_distance / 10.0)
-        } else {
-            "DIST: 0.0m".to_string()
-        };
-        draw_text_ex(
-            &distance_text,
-            padding,
-            y + 50.0,
-            TextParams {
-                font: ui.font("regular"),
-                font_size: 14,
-                color: ui.theme.text_secondary,
-                ..Default::default()
-            },
-        );
     }
 
     fn draw_result(&self, ui: &UiManager, result: &crate::physics::ThrowResult) {
@@ -556,18 +977,11 @@ impl ThrowingGameplay {
         let x = screen_width() / 2.0 - panel_w / 2.0;
         let y = screen_height() / 2.0 - panel_h / 2.0;
 
-        draw_rectangle_rounded(
+        plate(
             Rect::new(x, y, panel_w, panel_h),
-            0.05,
-            16,
-            ui.theme.surface,
-        );
-        draw_rectangle_rounded_lines(
-            Rect::new(x, y, panel_w, panel_h),
-            0.05,
-            16,
-            2.0,
-            ui.theme.primary,
+            16.0,
+            crate::ui::PANEL,
+            3.0,
         );
 
         let title = if result.perfect {
@@ -584,14 +998,14 @@ impl ThrowingGameplay {
         } else {
             ui.theme.primary
         };
-        let title_dims = measure_text(title, ui.font("bold"), 28, 1.0);
+        let title_dims = measure_text(title, ui.font("condensed-bold"), 32, 1.0);
         draw_text_ex(
             title,
             x + panel_w / 2.0 - title_dims.width / 2.0,
-            y + 50.0,
+            y + 52.0,
             TextParams {
-                font: ui.font("bold"),
-                font_size: 28,
+                font: ui.font("condensed-bold"),
+                font_size: 32,
                 color: title_color,
                 ..Default::default()
             },
@@ -599,7 +1013,7 @@ impl ThrowingGameplay {
 
         let stats = [
             (
-                format!("Distance: {:.1}m", result.distance / 10.0),
+                format!("Distance: {:.1}m", result.distance / PX_PER_METER),
                 ui.theme.text_primary,
             ),
             (format!("Score: {}", result.score), ui.theme.primary),
@@ -608,7 +1022,7 @@ impl ThrowingGameplay {
                 ui.theme.text_secondary,
             ),
             (
-                format!("Max Height: {:.1}m", result.max_height / 10.0),
+                format!("Max Height: {:.1}m", result.max_height / PX_PER_METER),
                 ui.theme.text_secondary,
             ),
             (
@@ -616,9 +1030,8 @@ impl ThrowingGameplay {
                 ui.theme.warning,
             ),
         ];
-
         for (i, (text, color)) in stats.iter().enumerate() {
-            let ty = y + 90.0 + i as f32 * 35.0;
+            let ty = y + 96.0 + i as f32 * 34.0;
             let dims = measure_text(text, ui.font("regular"), 18, 1.0);
             draw_text_ex(
                 text,
@@ -633,12 +1046,12 @@ impl ThrowingGameplay {
             );
         }
 
-        let hint = "Click or press SPACE to throw again";
+        let hint = "Press your throw key to go again";
         let hint_dims = measure_text(hint, ui.font("regular"), 14, 1.0);
         draw_text_ex(
             hint,
             x + panel_w / 2.0 - hint_dims.width / 2.0,
-            y + panel_h - 30.0,
+            y + panel_h - 24.0,
             TextParams {
                 font: ui.font("regular"),
                 font_size: 14,
@@ -650,16 +1063,15 @@ impl ThrowingGameplay {
 
     fn draw_notification(&self, ui: &UiManager, text: &str, timer: f32) {
         let alpha = (timer / 2.0).min(1.0);
-        let dims = measure_text(text, ui.font("bold"), 24, 1.0);
-        let x = screen_width() / 2.0 - dims.width / 2.0;
-        let y = 100.0;
+        let dims = measure_text(text, ui.font("condensed-bold"), 28, 1.0);
+        let (_, _, _, block_bottom) = Self::hud_block();
         draw_text_ex(
             text,
-            x,
-            y,
+            screen_width() / 2.0 - dims.width / 2.0,
+            block_bottom + 34.0,
             TextParams {
-                font: ui.font("bold"),
-                font_size: 24,
+                font: ui.font("condensed-bold"),
+                font_size: 28,
                 color: Color::new(
                     ui.theme.warning.r,
                     ui.theme.warning.g,
@@ -678,11 +1090,19 @@ impl ThrowingGameplay {
     }
 
     pub fn trigger_screen_shake(&mut self, intensity: f32) {
+        if !self.shake_enabled || self.reduced_motion {
+            return;
+        }
         self.screen_shake_timer = intensity.max(self.screen_shake_timer);
     }
 
     pub fn should_return_to_menu(&self) -> bool {
         self.return_to_menu
+    }
+
+    // the mode-select state owns the transition; the thrower only raises the request
+    pub fn clear_return_request(&mut self) {
+        self.return_to_menu = false;
     }
 
     pub fn cleanup(&mut self) {

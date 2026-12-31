@@ -1,6 +1,8 @@
 use crate::save::Saveable;
 use macroquad::prelude::*;
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::PathBuf;
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -18,9 +20,6 @@ pub struct DisplaySettings {
     pub vsync: bool,
     pub resolution: Option<(u32, u32)>,
     pub graphics_quality: GraphicsQuality,
-    pub screen_shake: bool,
-    pub reduced_motion: bool,
-    pub ui_scale: f32,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -198,14 +197,66 @@ impl KeyBinding {
     }
 
     pub fn pressed(&self) -> bool {
-        self.key_code().is_some_and(is_key_pressed)
-            || self.mouse_button().is_some_and(is_mouse_button_pressed)
+        // consume-once per frame: one physical press yields exactly one action,
+        // no matter how many screens poll it or how transitions shuffle states mid-frame
+        self.key_code().is_some_and(claim_key_edge)
+            || self.mouse_button().is_some_and(claim_mouse_edge)
     }
 
     pub fn released(&self) -> bool {
         self.key_code().is_some_and(is_key_released)
             || self.mouse_button().is_some_and(is_mouse_button_released)
     }
+}
+
+// one physical press must produce exactly one action per frame, even when a state
+// transition lets a second screen poll the same edge later in that frame
+struct EdgeLatch<T: Eq + std::hash::Hash + Copy> {
+    frame: u64,
+    consumed: HashSet<T>,
+}
+
+impl<T: Eq + std::hash::Hash + Copy> Default for EdgeLatch<T> {
+    fn default() -> Self {
+        Self {
+            frame: u64::MAX,
+            consumed: HashSet::new(),
+        }
+    }
+}
+
+impl<T: Eq + std::hash::Hash + Copy> EdgeLatch<T> {
+    fn claim(&mut self, frame: u64, item: T, edge_now: bool) -> bool {
+        if frame != self.frame {
+            self.frame = frame;
+            self.consumed.clear();
+        }
+        edge_now && self.consumed.insert(item)
+    }
+}
+
+thread_local! {
+    static FRAME_ID: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static KEY_LATCH: RefCell<EdgeLatch<KeyCode>> = RefCell::new(EdgeLatch::default());
+    static MOUSE_LATCH: RefCell<EdgeLatch<MouseButton>> = RefCell::new(EdgeLatch::default());
+}
+
+// called once per game-loop iteration, before any screen polls input
+pub fn begin_input_frame() {
+    FRAME_ID.with(|f| f.set(f.get() + 1));
+}
+
+fn claim_key_edge(code: KeyCode) -> bool {
+    let frame = FRAME_ID.with(|f| f.get());
+    KEY_LATCH.with(|l| l.borrow_mut().claim(frame, code, is_key_pressed(code)))
+}
+
+fn claim_mouse_edge(button: MouseButton) -> bool {
+    let frame = FRAME_ID.with(|f| f.get());
+    MOUSE_LATCH.with(|l| {
+        l.borrow_mut()
+            .claim(frame, button, is_mouse_button_pressed(button))
+    })
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -260,47 +311,26 @@ impl ColorPalette {
     }
 
     pub fn colors(&self) -> (Color, Color) {
+        // design-doc hexes; custom falls back to the haliade pair below
+        fn rgb(h: u32) -> Color {
+            Color::new(
+                ((h >> 16) & 255) as f32 / 255.0,
+                ((h >> 8) & 255) as f32 / 255.0,
+                (h & 255) as f32 / 255.0,
+                1.0,
+            )
+        }
         match self {
-            ColorPalette::Haliade => (
-                Color::new(0.0, 0.65, 0.95, 1.0),
-                Color::new(0.45, 0.25, 0.85, 1.0),
-            ),
-            ColorPalette::Cyan => (
-                Color::new(0.0, 0.85, 0.85, 1.0),
-                Color::new(0.0, 0.65, 0.95, 1.0),
-            ),
-            ColorPalette::Purple => (
-                Color::new(0.65, 0.35, 0.95, 1.0),
-                Color::new(0.45, 0.25, 0.85, 1.0),
-            ),
-            ColorPalette::Red => (
-                Color::new(0.95, 0.30, 0.35, 1.0),
-                Color::new(0.85, 0.20, 0.45, 1.0),
-            ),
-            ColorPalette::Orange => (
-                Color::new(0.95, 0.60, 0.15, 1.0),
-                Color::new(0.85, 0.45, 0.10, 1.0),
-            ),
-            ColorPalette::Green => (
-                Color::new(0.25, 0.80, 0.40, 1.0),
-                Color::new(0.20, 0.65, 0.35, 1.0),
-            ),
-            ColorPalette::Blue => (
-                Color::new(0.30, 0.55, 0.95, 1.0),
-                Color::new(0.20, 0.40, 0.85, 1.0),
-            ),
-            ColorPalette::Rose => (
-                Color::new(0.95, 0.40, 0.60, 1.0),
-                Color::new(0.85, 0.30, 0.50, 1.0),
-            ),
-            ColorPalette::Amber => (
-                Color::new(0.95, 0.70, 0.15, 1.0),
-                Color::new(0.85, 0.55, 0.10, 1.0),
-            ),
-            ColorPalette::Custom => (
-                Color::new(0.0, 0.65, 0.95, 1.0),
-                Color::new(0.45, 0.25, 0.85, 1.0),
-            ),
+            ColorPalette::Haliade => (rgb(0x19B5FE), rgb(0x7B4DE0)),
+            ColorPalette::Cyan => (rgb(0x22D3D8), rgb(0x1596D1)),
+            ColorPalette::Purple => (rgb(0xA875FF), rgb(0x6E45D6)),
+            ColorPalette::Red => (rgb(0xFF5A66), rgb(0xC92F6B)),
+            ColorPalette::Orange => (rgb(0xFF9B3D), rgb(0xD9602B)),
+            ColorPalette::Green => (rgb(0x4FD675), rgb(0x1F9C6B)),
+            ColorPalette::Blue => (rgb(0x5C93FF), rgb(0x3B5BD6)),
+            ColorPalette::Rose => (rgb(0xFF78A8), rgb(0xC9488E)),
+            ColorPalette::Amber => (rgb(0xFFC43D), rgb(0xD98E1F)),
+            ColorPalette::Custom => (rgb(0x19B5FE), rgb(0x7B4DE0)),
         }
     }
 }
@@ -336,13 +366,31 @@ impl From<ColorData> for Color {
     }
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_one() -> f32 {
+    1.0
+}
+
+// motion/scale live here only now. display_settings used to duplicate them and drift apart.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct AccessibilitySettings {
+    #[serde(default)]
     pub reduced_motion: bool,
+    #[serde(default = "default_true")]
     pub screen_shake: bool,
+    #[serde(default)]
     pub flashing_reduction: bool,
+    #[serde(default = "default_one")]
     pub ui_scale: f32,
+    #[serde(default)]
     pub high_contrast: bool,
+    #[serde(default)]
+    pub larger_text: bool,
+    #[serde(default)]
+    pub show_next_step: bool,
 }
 
 impl Default for Settings {
@@ -353,13 +401,12 @@ impl Default for Settings {
                 vsync: true,
                 resolution: None,
                 graphics_quality: GraphicsQuality::High,
-                screen_shake: true,
-                reduced_motion: false,
-                ui_scale: 1.0,
             },
             audio: AudioSettings {
                 master_volume: 0.8,
-                music_volume: 0.6,
+                // greta's menu track runs hot (mean -5.9 dBFS); 0.3 * 0.8 master = 24% effective on first launch.
+                // only reached when no settings file exists, saved preferences are never rewritten by this default.
+                music_volume: 0.3,
                 sfx_volume: 0.8,
                 mute: false,
             },
@@ -385,8 +432,8 @@ impl Default for Settings {
             colors: ColorSettings {
                 preset: ColorPalette::Haliade,
                 custom: CustomColors {
-                    primary: ColorData::from(Color::new(0.0, 0.65, 0.95, 1.0)),
-                    secondary: ColorData::from(Color::new(0.45, 0.25, 0.85, 1.0)),
+                    primary: ColorData::from(Color::new(0.098, 0.710, 0.996, 1.0)),
+                    secondary: ColorData::from(Color::new(0.482, 0.302, 0.878, 1.0)),
                 },
             },
             accessibility: AccessibilitySettings {
@@ -395,6 +442,8 @@ impl Default for Settings {
                 flashing_reduction: false,
                 ui_scale: 1.0,
                 high_contrast: false,
+                larger_text: false,
+                show_next_step: false,
             },
         }
     }
@@ -463,6 +512,65 @@ impl Settings {
     pub fn reset_colors(&mut self) {
         self.colors = ColorSettings::default();
     }
+
+    pub fn ui_scale(&self) -> f32 {
+        self.accessibility.ui_scale.clamp(0.75, 1.5)
+    }
+
+    pub fn reduced_motion(&self) -> bool {
+        self.accessibility.reduced_motion
+    }
+
+    pub fn screen_shake_enabled(&self) -> bool {
+        self.accessibility.screen_shake
+    }
+
+    pub fn flashing_reduction(&self) -> bool {
+        self.accessibility.flashing_reduction
+    }
+
+    pub fn high_contrast(&self) -> bool {
+        self.accessibility.high_contrast
+    }
+
+    pub fn show_next_step(&self) -> bool {
+        self.accessibility.show_next_step
+    }
+
+    pub fn larger_text(&self) -> bool {
+        self.accessibility.larger_text
+    }
+
+    pub fn particle_cap(&self) -> usize {
+        match self.display.graphics_quality {
+            GraphicsQuality::Low => 100,
+            GraphicsQuality::Medium => 300,
+            GraphicsQuality::High => 600,
+            GraphicsQuality::Ultra => 1200,
+        }
+    }
+}
+
+impl GraphicsQuality {
+    pub fn name(&self) -> &'static str {
+        match self {
+            GraphicsQuality::Low => "Low",
+            GraphicsQuality::Medium => "Medium",
+            GraphicsQuality::High => "High",
+            GraphicsQuality::Ultra => "Ultra",
+        }
+    }
+
+    pub fn stepped(&self, delta: i32) -> GraphicsQuality {
+        let all = [
+            GraphicsQuality::Low,
+            GraphicsQuality::Medium,
+            GraphicsQuality::High,
+            GraphicsQuality::Ultra,
+        ];
+        let idx = all.iter().position(|q| q == self).unwrap_or(2) as i32;
+        all[(idx + delta).clamp(0, 3) as usize]
+    }
 }
 
 impl Default for ColorSettings {
@@ -470,8 +578,8 @@ impl Default for ColorSettings {
         Self {
             preset: ColorPalette::Haliade,
             custom: CustomColors {
-                primary: ColorData::from(Color::new(0.0, 0.65, 0.95, 1.0)),
-                secondary: ColorData::from(Color::new(0.45, 0.25, 0.85, 1.0)),
+                primary: ColorData::from(Color::new(0.098, 0.710, 0.996, 1.0)),
+                secondary: ColorData::from(Color::new(0.482, 0.302, 0.878, 1.0)),
             },
         }
     }
@@ -480,5 +588,41 @@ impl Default for ColorSettings {
 impl Saveable for Settings {
     fn save_path() -> PathBuf {
         Self::config_path()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edge_latch_fires_once_per_frame() {
+        let mut latch: EdgeLatch<KeyCode> = EdgeLatch::default();
+        assert!(latch.claim(1, KeyCode::Escape, true));
+        assert!(
+            !latch.claim(1, KeyCode::Escape, true),
+            "same press, same frame: no second action"
+        );
+        assert!(!latch.claim(1, KeyCode::Space, false), "no edge, no claim");
+        assert!(
+            latch.claim(2, KeyCode::Escape, true),
+            "next frame, fresh press counts again"
+        );
+        assert!(
+            latch.claim(2, KeyCode::Space, true),
+            "other keys unaffected"
+        );
+    }
+
+    #[test]
+    fn fresh_default_menu_music_is_quiet() {
+        // first launch only: effective gain = music * master must land near 20-25%
+        let s = Settings::default();
+        let effective = s.audio.music_volume * s.audio.master_volume;
+        assert!(
+            (0.20..=0.25).contains(&effective),
+            "effective fresh music gain {effective}"
+        );
+        assert!(!s.audio.mute);
     }
 }

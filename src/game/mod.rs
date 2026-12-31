@@ -1,14 +1,14 @@
-pub mod boss;
 pub mod garage;
 pub mod installation;
 pub mod menu;
 pub mod modes;
 pub mod progression;
+pub mod surfers;
 pub mod throwing;
 
 use crate::assets::AssetManager;
 use crate::audio::AudioManager;
-use crate::save::SaveData;
+use crate::save::{AchievementSave, SaveData, UpgradeSave};
 use crate::settings::Settings;
 use crate::ui::*;
 use macroquad::prelude::*;
@@ -19,16 +19,15 @@ pub enum GameState {
     MainMenu,
     Gameplay,
     Garage,
-    Upgrades,
     Achievements,
     Statistics,
     Settings,
     Credits,
     InstallationMission,
-    BossFight,
     GameModeSelect,
     Sandbox,
     ThrowingRange,
+    Surfers,
     Exit,
 }
 
@@ -45,11 +44,25 @@ pub struct Game {
     progression: progression::Progression,
     garage: garage::Garage,
     installation: installation::InstallationMission,
-    boss: boss::BossFight,
     modes: modes::GameModes,
+    surfers: surfers::DellerSurfers,
     transition: Transition,
     show_continue: bool,
+    achievement_unlock_queue: std::collections::VecDeque<crate::game::progression::Achievement>,
+    achievement_unlock: Option<AchievementUnlockNotification>,
 }
+
+// Steam-style unlock notification: enters from the right edge, settles,
+// stays for a while, then fades out.
+struct AchievementUnlockNotification {
+    ach: crate::game::progression::Achievement,
+    t: f32,
+    lifetime: f32,
+}
+
+const NOTIF_LIFETIME: f32 = 3.0;
+const NOTIF_ENTER: f32 = 0.4;
+const NOTIF_EXIT: f32 = 0.4;
 
 struct Transition {
     active: bool,
@@ -57,6 +70,7 @@ struct Transition {
     from: GameState,
     to: GameState,
     speed: f32,
+    applied: bool,
 }
 
 impl Game {
@@ -68,6 +82,7 @@ impl Game {
         let ui = UiManager::new(&assets, &settings).await;
 
         let show_continue = save_data.has_progress();
+        let equipped_dell = save_data.equipped_dell;
 
         let mut game = Self {
             state: GameState::Splash,
@@ -82,14 +97,125 @@ impl Game {
             progression: progression::Progression::new(),
             garage: garage::Garage::new(),
             installation: installation::InstallationMission::new(),
-            boss: boss::BossFight::new(),
             modes: modes::GameModes::new(),
+            surfers: surfers::DellerSurfers::new(equipped_dell),
             transition: Transition::new(),
             show_continue,
+            achievement_unlock_queue: std::collections::VecDeque::new(),
+            achievement_unlock: None,
         };
 
+        // progression mirrors the loaded save so earnings/equips persist
+        game.progression.currency = game.save_data.currency;
+        game.progression.save_data = game.save_data.clone();
+        for u in &game.save_data.upgrades {
+            game.progression.upgrades.insert(u.category, u.level);
+        }
+        for a in &game.save_data.achievements {
+            if let Some(p) = game.progression.achievements.get_mut(&a.id) {
+                p.unlocked = a.unlocked;
+                p.progress = a.progress;
+                p.unlocked_at = a.unlocked_at;
+            }
+        }
+        {
+            let s = &game.save_data.statistics;
+            let p = &mut game.progression.statistics;
+            p.total_playtime = s.total_playtime;
+            p.total_throws = game.save_data.total_throws;
+            p.best_distance = game.save_data.best_distance;
+            p.best_score = game.save_data.best_score;
+            p.highest_combo = game.save_data.highest_combo;
+            p.critical_hits = s.critical_hits;
+            p.perfect_throws = s.perfect_throws;
+            p.bolts_collected = s.bolts_collected;
+            p.bolts_spent = s.bolts_spent;
+            p.bosses_defeated = s.bosses_defeated;
+            p.enemies_destroyed = s.enemies_destroyed;
+            p.damage_dealt = s.damage_dealt;
+        }
+
+        game.ensure_cursor_visible();
         game.apply_settings();
         game
+    }
+
+    fn ensure_cursor_visible(&self) {
+        show_mouse(true);
+        set_cursor_grab(false);
+    }
+
+    // progression owns the live save data during a session; self.save_data is only
+    // refreshed into it on exit, so gameplay must never read the equipped dell from there
+    fn equipped_dell(&self) -> crate::game::garage::DellModel {
+        self.progression.save_data.equipped_dell
+    }
+
+    fn tutorial_prompt_needed(&self) -> bool {
+        !self.progression.save_data.tutorial_seen && !self.progression.save_data.tutorial_completed
+    }
+
+    fn tutorial_prompt_rects(&self) -> (Rect, Rect, Rect) {
+        let view = crate::ui::View::new(
+            self.settings.ui_scale()
+                * if self.settings.larger_text() {
+                    1.2
+                } else {
+                    1.0
+                },
+        );
+        let panel = Rect::new((view.w - 520.0) / 2.0, (view.h - 210.0) / 2.0, 520.0, 210.0);
+        let start = Rect::new(panel.x + 36.0, panel.y + 126.0, 208.0, 54.0);
+        let skip = Rect::new(panel.x + 276.0, panel.y + 126.0, 208.0, 54.0);
+        (panel, start, skip)
+    }
+
+    fn mark_tutorial_seen(&mut self) {
+        self.progression.save_data.tutorial_seen = true;
+        self.save_data.tutorial_seen = true;
+    }
+
+    fn mark_tutorial_completed(&mut self) {
+        self.progression.save_data.tutorial_seen = true;
+        self.progression.save_data.tutorial_completed = true;
+        self.save_data.tutorial_seen = true;
+        self.save_data.tutorial_completed = true;
+    }
+
+    fn sync_progression_to_save(&mut self) {
+        let mut s = self.progression.save_data.clone();
+        s.currency = self.progression.currency;
+        s.upgrades = self
+            .progression
+            .upgrades
+            .iter()
+            .map(|(category, level)| UpgradeSave {
+                category: *category,
+                level: *level,
+                purchased: *level > 0,
+            })
+            .collect();
+        s.achievements = self
+            .progression
+            .achievements
+            .iter()
+            .map(|(id, p)| AchievementSave {
+                id: id.clone(),
+                unlocked: p.unlocked,
+                progress: p.progress,
+                unlocked_at: p.unlocked_at,
+            })
+            .collect();
+        let p = &self.progression.statistics;
+        s.statistics.total_playtime = p.total_playtime;
+        s.statistics.damage_dealt = p.damage_dealt;
+        s.statistics.enemies_destroyed = p.enemies_destroyed;
+        s.statistics.bosses_defeated = p.bosses_defeated;
+        s.statistics.bolts_collected = p.bolts_collected;
+        s.statistics.bolts_spent = p.bolts_spent;
+        s.statistics.critical_hits = p.critical_hits;
+        s.statistics.perfect_throws = p.perfect_throws;
+        self.save_data = s;
     }
 
     fn apply_settings(&mut self) {
@@ -98,14 +224,14 @@ impl Game {
         self.audio
             .set_music_volume(self.settings.audio.music_volume);
         self.audio.set_sfx_volume(self.settings.audio.sfx_volume);
+        self.audio.set_mute(self.settings.audio.mute);
     }
 
     pub async fn run(&mut self) {
-        self.audio.play_music("menu");
-
         loop {
             let dt = get_frame_time();
 
+            crate::settings::begin_input_frame();
             self.handle_transitions(dt);
             self.update(dt).await;
             self.draw().await;
@@ -117,6 +243,7 @@ impl Game {
             next_frame().await;
         }
 
+        self.sync_progression_to_save();
         self.save_data.save().await;
         self.settings.save().await;
     }
@@ -124,11 +251,14 @@ impl Game {
     fn handle_transitions(&mut self, dt: f32) {
         if self.transition.active {
             self.transition.progress += dt * self.transition.speed;
+            if !self.transition.applied && self.transition.progress >= 0.5 {
+                self.transition.applied = true;
+                self.state = self.transition.to;
+                self.on_state_enter(self.state);
+            }
             if self.transition.progress >= 1.0 {
                 self.transition.progress = 1.0;
                 self.transition.active = false;
-                self.state = self.transition.to;
-                self.on_state_enter(self.state);
             }
         }
     }
@@ -138,16 +268,27 @@ impl Game {
             return;
         }
         self.prev_state = self.state;
-        self.transition = Transition::new_with(self.state, new_state, 8.0);
+        self.transition = Transition::new_with(self.state, new_state, 6.7);
         self.on_state_exit(self.state);
     }
 
     fn on_state_enter(&mut self, state: GameState) {
+        self.ensure_cursor_visible();
         match state {
-            GameState::MainMenu => self.audio.play_music("menu"),
+            GameState::MainMenu => {
+                self.menu.on_entered();
+                self.audio.play_music("menu");
+            }
+            GameState::GameModeSelect => self.modes.reset_on_entry(),
+            GameState::Achievements => self.progression.show_achievements = true,
+            GameState::Statistics => self.progression.show_statistics = true,
+            GameState::Settings => self.ui.reset_settings_screen(),
+            GameState::InstallationMission => {
+                self.installation = installation::InstallationMission::new();
+                self.audio.play_music("installation");
+            }
             GameState::Gameplay => self.audio.play_music("gameplay"),
-            GameState::BossFight => self.audio.play_music("boss"),
-            GameState::InstallationMission => self.audio.play_music("installation"),
+            GameState::Surfers => self.audio.play_music("gameplay"),
             _ => {}
         }
     }
@@ -155,7 +296,6 @@ impl Game {
     fn on_state_exit(&mut self, state: GameState) {
         match state {
             GameState::Gameplay => self.throwing.cleanup(),
-            GameState::BossFight => self.boss.cleanup(),
             GameState::InstallationMission => self.installation.cleanup(),
             _ => {}
         }
@@ -164,6 +304,29 @@ impl Game {
     async fn update(&mut self, dt: f32) {
         if self.transition.active {
             return;
+        }
+        // centralized achievement evaluation from live progression data
+        self.progression
+            .evaluate_achievement_conditions(&mut self.audio);
+        // move newly unlocked achievements into the display queue
+        while let Some(ach) = self.progression.pending_unlocks.pop_front() {
+            self.achievement_unlock_queue.push_back(ach);
+        }
+        // sequential: start the next queued notification when none is showing
+        if self.achievement_unlock.is_none() {
+            if let Some(ach) = self.achievement_unlock_queue.pop_front() {
+                self.achievement_unlock = Some(AchievementUnlockNotification {
+                    ach,
+                    t: 0.0,
+                    lifetime: NOTIF_LIFETIME,
+                });
+            }
+        }
+        if let Some(n) = self.achievement_unlock.as_mut() {
+            n.t += dt;
+            if n.t >= n.lifetime {
+                self.achievement_unlock = None;
+            }
         }
 
         match self.state {
@@ -174,9 +337,34 @@ impl Game {
                 }
             }
             GameState::MainMenu => {
-                self.menu.update(dt, &mut self.show_continue);
-                if let Some(action) = self.menu.get_action() {
-                    self.handle_menu_action(action).await;
+                if self.tutorial_prompt_needed() {
+                    let view = crate::ui::View::new(
+                        self.settings.ui_scale()
+                            * if self.settings.larger_text() {
+                                1.2
+                            } else {
+                                1.0
+                            },
+                    );
+                    let mouse = view.mouse();
+                    let (_panel, start, skip) = self.tutorial_prompt_rects();
+                    if start.contains(mouse) && is_mouse_button_released(MouseButton::Left) {
+                        self.mark_tutorial_seen();
+                        self.save_data.save().await;
+                        self.surfers = surfers::DellerSurfers::new_tutorial(self.equipped_dell());
+                        self.audio.play_sound("menu_select");
+                        self.change_state(GameState::Surfers);
+                    } else if skip.contains(mouse) && is_mouse_button_released(MouseButton::Left) {
+                        self.mark_tutorial_seen();
+                        self.save_data.save().await;
+                        self.audio.play_sound("menu_navigate");
+                    }
+                } else {
+                    self.menu
+                        .update(dt, &mut self.show_continue, &self.settings);
+                    if let Some(action) = self.menu.get_action() {
+                        self.handle_menu_action(action).await;
+                    }
                 }
             }
             GameState::Gameplay => {
@@ -193,30 +381,38 @@ impl Game {
                     self.change_state(GameState::MainMenu);
                 }
             }
-            GameState::Upgrades => {
-                self.progression
-                    .update_upgrades(dt, &mut self.audio, &self.settings);
-                if self.progression.should_return_from_upgrades() {
-                    self.change_state(GameState::Garage);
-                }
-            }
             GameState::Achievements => {
                 self.progression.update_achievements(dt, &self.settings);
-                if self.progression.should_return_from_achievements() {
+                if self.progression.show_statistics {
+                    self.progression.show_achievements = false;
+                    self.change_state(GameState::Statistics);
+                } else if self.progression.should_return_from_achievements() {
                     self.change_state(GameState::MainMenu);
                 }
             }
             GameState::Statistics => {
                 self.progression.update_statistics(dt, &self.settings);
-                if self.progression.should_return_from_statistics() {
+                if self.progression.show_achievements {
+                    self.progression.show_statistics = false;
+                    self.change_state(GameState::Achievements);
+                } else if self.progression.should_return_from_statistics() {
                     self.change_state(GameState::MainMenu);
                 }
             }
             GameState::Settings => {
                 self.ui
                     .update_settings(dt, &mut self.settings, &mut self.audio, &mut self.assets);
-                if self.ui.should_return_from_settings() {
+                if self.ui.take_reset_requested() {
+                    self.save_data = SaveData::default();
+                    self.progression = progression::Progression::new();
+                    self.show_continue = false;
+                    self.save_data.save().await;
+                }
+                if self.ui.take_settings_dirty() {
                     self.apply_settings();
+                    self.settings.save().await;
+                }
+                if self.ui.should_return_from_settings() {
                     self.change_state(GameState::MainMenu);
                 }
             }
@@ -228,39 +424,49 @@ impl Game {
             GameState::InstallationMission => {
                 self.installation
                     .update(dt, &mut self.audio, &mut self.save_data, &self.settings);
-                if self.installation.should_transition_to_boss() {
-                    self.boss.init_boss(boss::BossType::BiosGuardian);
-                    self.change_state(GameState::BossFight);
-                } else if self.installation.should_return() {
-                    self.change_state(GameState::MainMenu);
-                }
-            }
-            GameState::BossFight => {
-                self.boss.update(
-                    dt,
-                    &mut self.throwing,
-                    &mut self.progression,
-                    &mut self.audio,
-                    &self.settings,
-                );
-                if self.boss.should_return() {
-                    self.save_data.set_installation_complete();
+                if self.installation.should_return() {
                     self.change_state(GameState::MainMenu);
                 }
             }
             GameState::GameModeSelect => {
                 self.modes.sync_unlocks(&self.save_data.unlocked_modes);
                 self.modes.update(dt, &mut self.audio, &self.settings);
-                if let Some(mode) = self.modes.get_selected_mode() {
+                if self.modes.take_tutorial_selected() {
+                    self.surfers = surfers::DellerSurfers::new_tutorial(self.equipped_dell());
+                    self.change_state(GameState::Surfers);
+                } else if self.modes.take_surfer_selected() {
+                    self.start_game_mode(modes::GameMode::Surfers);
+                } else if let Some(mode) = self.modes.get_selected_mode() {
                     self.start_game_mode(mode);
                 } else if self.modes.should_return() {
                     self.change_state(GameState::MainMenu);
                 }
             }
+            GameState::Surfers => {
+                self.surfers.update(
+                    dt,
+                    &mut self.progression,
+                    &mut self.audio,
+                    &self.settings,
+                    &mut self.save_data,
+                );
+                if self.surfers.tutorial_finished()
+                    && !self.progression.save_data.tutorial_completed
+                {
+                    self.mark_tutorial_completed();
+                    self.save_data.save().await;
+                }
+                if self.surfers.should_return_to_hub() {
+                    self.change_state(GameState::GameModeSelect);
+                }
+            }
             GameState::Sandbox => {
                 self.modes
                     .update_sandbox(dt, &mut self.throwing, &mut self.audio, &self.settings);
-                if self.modes.should_return_from_sandbox() {
+                if self.throwing.should_return_to_menu() {
+                    self.throwing.clear_return_request();
+                    self.change_state(GameState::GameModeSelect);
+                } else if self.modes.should_return_from_sandbox() {
                     self.change_state(GameState::GameModeSelect);
                 }
             }
@@ -272,7 +478,11 @@ impl Game {
                     &mut self.audio,
                     &self.settings,
                 );
-                if self.modes.should_return_from_range() {
+                // pause overlay Quit raises the thrower's own return request
+                if self.throwing.should_return_to_menu() {
+                    self.throwing.clear_return_request();
+                    self.change_state(GameState::GameModeSelect);
+                } else if self.modes.should_return_from_range() {
                     self.change_state(GameState::GameModeSelect);
                 }
             }
@@ -284,43 +494,60 @@ impl Game {
 
     async fn handle_menu_action(&mut self, action: menu::MenuAction) {
         match action {
+            menu::MenuAction::Quit => self.audio.play_sound("menu_navigate"),
+            _ => self.audio.play_sound("menu_select"),
+        }
+        match action {
             menu::MenuAction::Play => self.change_state(GameState::GameModeSelect),
             menu::MenuAction::Continue => {
                 if self.save_data.has_gameplay_progress() {
+                    self.throwing.dell_model = self.equipped_dell();
+                    self.throwing.reset_for_story();
                     self.change_state(GameState::Gameplay);
+                } else {
+                    self.change_state(GameState::GameModeSelect);
                 }
             }
-            menu::MenuAction::GameModes => self.change_state(GameState::GameModeSelect),
-            menu::MenuAction::Garage => self.change_state(GameState::Garage),
-            menu::MenuAction::Upgrades => self.change_state(GameState::Upgrades),
-            menu::MenuAction::Achievements => self.change_state(GameState::Achievements),
-            menu::MenuAction::Statistics => self.change_state(GameState::Statistics),
+            menu::MenuAction::Story => self.change_state(GameState::InstallationMission),
+            menu::MenuAction::Workshop => self.change_state(GameState::Garage),
+            menu::MenuAction::Records => {
+                self.progression.show_achievements = true;
+                self.progression.show_statistics = false;
+                self.change_state(GameState::Achievements);
+            }
             menu::MenuAction::Settings => self.change_state(GameState::Settings),
             menu::MenuAction::Credits => self.change_state(GameState::Credits),
-            menu::MenuAction::InstallMission => self.change_state(GameState::InstallationMission),
-            menu::MenuAction::Exit => self.state = GameState::Exit,
+            menu::MenuAction::Quit => self.state = GameState::Exit,
         }
     }
 
     fn start_game_mode(&mut self, mode: modes::GameMode) {
         match mode {
             modes::GameMode::Story => {
+                self.throwing.dell_model = self.equipped_dell();
                 self.throwing.reset_for_story();
                 self.change_state(GameState::Gameplay);
             }
             modes::GameMode::Endless => {
+                self.throwing.dell_model = self.equipped_dell();
                 self.throwing.reset_for_endless();
                 self.change_state(GameState::Gameplay);
             }
-            modes::GameMode::BossRush => {
-                self.boss.init_boss_rush();
-                self.change_state(GameState::BossFight);
+            modes::GameMode::Sandbox => {
+                self.throwing.dell_model = self.equipped_dell();
+                self.change_state(GameState::Sandbox)
             }
-            modes::GameMode::Sandbox => self.change_state(GameState::Sandbox),
             modes::GameMode::InstallationChallenge => {
                 self.change_state(GameState::InstallationMission)
             }
-            modes::GameMode::ThrowingRange => self.change_state(GameState::ThrowingRange),
+            modes::GameMode::ThrowingRange => {
+                self.throwing.dell_model = self.equipped_dell();
+                self.change_state(GameState::ThrowingRange)
+            }
+            modes::GameMode::Surfers => {
+                self.surfers.reset(self.equipped_dell());
+                self.change_state(GameState::Surfers);
+            }
         }
     }
 
@@ -329,28 +556,132 @@ impl Game {
 
         match self.state {
             GameState::Splash => self.menu.draw_splash(&self.assets, &self.ui),
-            GameState::MainMenu => self.menu.draw(&self.assets, &self.ui, self.show_continue),
+            GameState::MainMenu => {
+                self.menu.draw(
+                    &self.assets,
+                    &self.ui,
+                    self.show_continue,
+                    self.progression.currency(),
+                    &self.settings,
+                );
+                if self.tutorial_prompt_needed() {
+                    use crate::ui::{plate, INK, PAPER};
+                    draw_rectangle(
+                        0.0,
+                        0.0,
+                        screen_width(),
+                        screen_height(),
+                        Color::new(INK.r, INK.g, INK.b, 0.45),
+                    );
+                    let view = crate::ui::View::new(
+                        self.settings.ui_scale()
+                            * if self.settings.larger_text() {
+                                1.2
+                            } else {
+                                1.0
+                            },
+                    );
+                    let (panel_v, start_v, skip_v) = self.tutorial_prompt_rects();
+                    let (panel, start, skip) =
+                        (view.rect(panel_v), view.rect(start_v), view.rect(skip_v));
+                    let s = view.s;
+                    plate(panel, 16.0 * s, crate::ui::PANEL, 3.0 * s);
+                    let title = "New around here?";
+                    let td = measure_text(
+                        title,
+                        self.ui.font("condensed-bold"),
+                        (34.0 * s) as u16,
+                        1.0,
+                    );
+                    draw_text_ex(
+                        title,
+                        panel.center().x - td.width / 2.0,
+                        panel.y + 58.0 * s,
+                        TextParams {
+                            font: self.ui.font("condensed-bold"),
+                            font_size: (34.0 * s) as u16,
+                            color: PAPER,
+                            ..Default::default()
+                        },
+                    );
+                    let sub = "Learn how to control your Dell before heading out.";
+                    let sd = measure_text(sub, self.ui.font("regular"), (17.0 * s) as u16, 1.0);
+                    draw_text_ex(
+                        sub,
+                        panel.center().x - sd.width / 2.0,
+                        panel.y + 88.0 * s,
+                        TextParams {
+                            font: self.ui.font("regular"),
+                            font_size: (17.0 * s) as u16,
+                            color: self.ui.theme.text_secondary,
+                            ..Default::default()
+                        },
+                    );
+                    let mouse = view.mouse();
+                    for (rect_v, rect, label, primary) in [
+                        (start_v, start, "Start tutorial", true),
+                        (skip_v, skip, "Skip for now", false),
+                    ] {
+                        let hovered = rect_v.contains(mouse);
+                        let bg = if primary {
+                            if hovered {
+                                PAPER
+                            } else {
+                                self.ui.theme.primary
+                            }
+                        } else if hovered {
+                            PAPER
+                        } else {
+                            INK
+                        };
+                        plate(rect, 12.0 * s, bg, 3.0 * s);
+                        let ld = measure_text(
+                            label,
+                            self.ui.font("condensed-bold"),
+                            (20.0 * s) as u16,
+                            1.0,
+                        );
+                        draw_text_ex(
+                            label,
+                            rect.center().x - ld.width / 2.0,
+                            rect.center().y + 7.0 * s,
+                            TextParams {
+                                font: self.ui.font("condensed-bold"),
+                                font_size: (20.0 * s) as u16,
+                                color: if bg == PAPER { INK } else { PAPER },
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
+            }
             GameState::Gameplay => self
                 .throwing
                 .draw(&self.assets, &self.ui, &self.progression),
             GameState::Garage => self.garage.draw(&self.assets, &self.ui, &self.progression),
-            GameState::Upgrades => self.progression.draw_upgrades(&self.assets, &self.ui),
             GameState::Achievements => self.progression.draw_achievements(&self.assets, &self.ui),
             GameState::Statistics => self.progression.draw_statistics(&self.assets, &self.ui),
             GameState::Settings => self.ui.draw_settings(&self.assets, &self.settings),
             GameState::Credits => self.ui.draw_credits(&self.assets),
             GameState::InstallationMission => self.installation.draw(&self.assets, &self.ui),
-            GameState::BossFight => self.boss.draw(&self.assets, &self.ui, &self.throwing),
-            GameState::GameModeSelect => self.modes.draw(&self.assets, &self.ui),
+            GameState::GameModeSelect => self.modes.draw(&self.assets, &self.ui, &self.settings),
             GameState::Sandbox => self
                 .modes
                 .draw_sandbox(&self.assets, &self.ui, &self.throwing),
-            GameState::ThrowingRange => {
-                self.modes
-                    .draw_throwing_range(&self.assets, &self.ui, &self.throwing)
+            GameState::ThrowingRange => self.modes.draw_throwing_range(
+                &self.assets,
+                &self.ui,
+                &self.throwing,
+                &self.progression,
+            ),
+            GameState::Surfers => {
+                self.surfers
+                    .draw(&self.assets, &self.ui, &self.settings, &self.progression)
             }
             GameState::Exit => {}
         }
+
+        self.draw_achievement_notification();
 
         if self.transition.active {
             self.draw_transition().await;
@@ -359,17 +690,136 @@ impl Game {
         self.ui.draw_tooltips();
     }
 
+    fn draw_achievement_notification(&self) {
+        let Some(n) = &self.achievement_unlock else {
+            return;
+        };
+        let reduced = self.settings.reduced_motion();
+        // fade in over the entrance, fade out over the exit
+        let alpha = if reduced {
+            1.0
+        } else if n.t < NOTIF_ENTER {
+            (n.t / NOTIF_ENTER).clamp(0.0, 1.0)
+        } else if n.t > n.lifetime - NOTIF_EXIT {
+            ((n.lifetime - n.t) / NOTIF_EXIT).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        // Steam-style card lives bottom-right so it never covers the top HUD
+        let panel_w = 430.0;
+        let panel_h = 96.0;
+        let base_x = screen_width() - panel_w - 24.0;
+        let base_y = screen_height() - panel_h - 24.0;
+        let enter_e = if reduced || n.t >= NOTIF_ENTER {
+            1.0
+        } else {
+            let u = (n.t / NOTIF_ENTER).clamp(0.0, 1.0);
+            u * u * (3.0 - 2.0 * u)
+        };
+        let x = base_x + (1.0 - enter_e) * (panel_w + 60.0);
+        let rect = Rect::new(x, base_y, panel_w, panel_h);
+        let bg = Color::new(
+            self.ui.theme.surface_elevated.r,
+            self.ui.theme.surface_elevated.g,
+            self.ui.theme.surface_elevated.b,
+            alpha,
+        );
+        draw_rectangle_rounded(rect, 0.06, 10, bg);
+        let border = Color::new(
+            self.ui.theme.primary.r,
+            self.ui.theme.primary.g,
+            self.ui.theme.primary.b,
+            alpha * 0.9,
+        );
+        draw_rectangle_rounded_lines(rect, 0.06, 10, 2.0, border);
+
+        // icon badge
+        let badge = Rect::new(rect.x + 14.0, rect.y + 20.0, 56.0, 56.0);
+        let badge_bg = Color::new(
+            self.ui.theme.primary.r,
+            self.ui.theme.primary.g,
+            self.ui.theme.primary.b,
+            alpha,
+        );
+        draw_rectangle_rounded(badge, 0.18, 8, badge_bg);
+        let icon = n.ach.icon;
+        let id = measure_text(icon, self.ui.font("condensed-bold"), 26, 1.0);
+        draw_text_ex(
+            icon,
+            badge.center().x - id.width / 2.0,
+            badge.center().y - id.height / 2.0 + id.offset_y,
+            TextParams {
+                font: self.ui.font("condensed-bold"),
+                font_size: 26,
+                color: Color::new(INK.r, INK.g, INK.b, alpha),
+                ..Default::default()
+            },
+        );
+
+        let tx = rect.x + 84.0;
+        // name
+        draw_text_ex(
+            n.ach.name,
+            tx,
+            rect.y + 36.0,
+            TextParams {
+                font: self.ui.font("bold"),
+                font_size: 20,
+                color: Color::new(
+                    self.ui.theme.text_primary.r,
+                    self.ui.theme.text_primary.g,
+                    self.ui.theme.text_primary.b,
+                    alpha,
+                ),
+                ..Default::default()
+            },
+        );
+        // description
+        draw_text_ex(
+            &n.ach.description,
+            tx,
+            rect.y + 56.0,
+            TextParams {
+                font: self.ui.font("regular"),
+                font_size: 14,
+                color: Color::new(
+                    self.ui.theme.text_secondary.r,
+                    self.ui.theme.text_secondary.g,
+                    self.ui.theme.text_secondary.b,
+                    alpha,
+                ),
+                ..Default::default()
+            },
+        );
+        // unlocked tag
+        draw_text_ex(
+            "UNLOCKED",
+            tx,
+            rect.y + 80.0,
+            TextParams {
+                font: self.ui.font("condensed-bold"),
+                font_size: 14,
+                color: Color::new(
+                    self.ui.theme.success.r,
+                    self.ui.theme.success.g,
+                    self.ui.theme.success.b,
+                    alpha,
+                ),
+                ..Default::default()
+            },
+        );
+    }
+
     async fn draw_transition(&self) {
+        // 150 ms crossfade through ink (fade out, switch at midpoint, fade in)
         let t = self.transition.progress;
-        let eased = 1.0 - (1.0 - t).powi(3);
-        let rect_height = screen_height() * eased;
-        draw_rectangle(0.0, 0.0, screen_width(), rect_height, self.ui.theme.accent);
+        let alpha = if t < 0.5 { t * 2.0 } else { (1.0 - t) * 2.0 } * 0.92;
         draw_rectangle(
             0.0,
-            screen_height() - rect_height,
+            0.0,
             screen_width(),
-            rect_height,
-            self.ui.theme.accent,
+            screen_height(),
+            Color::new(INK.r, INK.g, INK.b, alpha),
         );
     }
 }
@@ -381,7 +831,8 @@ impl Transition {
             progress: 0.0,
             from: GameState::Splash,
             to: GameState::Splash,
-            speed: 8.0,
+            speed: 6.7,
+            applied: false,
         }
     }
 
@@ -392,6 +843,7 @@ impl Transition {
             from,
             to,
             speed,
+            applied: false,
         }
     }
 }

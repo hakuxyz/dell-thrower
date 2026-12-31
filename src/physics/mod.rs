@@ -1,5 +1,22 @@
 use macroquad::prelude::*;
 
+// world scale: 10 px of sim travel = 1 meter on every counter, marker post and record.
+// the dell is oversized arcade furniture; the conversion is a ruler, not a physics claim.
+pub const PX_PER_METER: f32 = 10.0;
+pub const MILESTONE_STEP_M: f32 = 10.0;
+
+// advance the next-milestone tracker past the current distance.
+// returns the highest milestone crossed this call, if any. crossing is >= so a
+// throw landing exactly on a milestone still counts it, exactly once.
+pub fn crossed_milestone(distance_m: f32, next_milestone_m: &mut f32) -> Option<f32> {
+    let mut crossed = None;
+    while distance_m >= *next_milestone_m {
+        crossed = Some(*next_milestone_m);
+        *next_milestone_m += MILESTONE_STEP_M;
+    }
+    crossed
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct PhysicsConfig {
     pub gravity: f32,
@@ -40,7 +57,13 @@ pub struct ProjectileState {
     pub height: f32,
     pub bouncing: bool,
     pub bounce_count: u32,
+    // forward horizontal travel in px since launch. vertical arcs and bounces
+    // do not inflate it; the counter is how far the dell actually got.
     pub total_distance: f32,
+    pub start_position: Vec2,
+    // set when a bounce happened inside the latest update(), even if the
+    // projectile already left the ground again within the same frame
+    pub bounced_this_update: bool,
     pub last_ground_y: f32,
 }
 
@@ -67,46 +90,65 @@ impl ProjectileState {
             bouncing: false,
             bounce_count: 0,
             total_distance: 0.0,
+            start_position: start_pos,
+            bounced_this_update: false,
             last_ground_y: start_pos.y,
         }
     }
 
     pub fn update(&mut self, dt: f32, config: &PhysicsConfig, ground_y: f32) {
-        let prev_pos = self.position;
+        // substep at a fixed 240 Hz so the same throw lands in the same place at
+        // 30, 60 or 240 fps instead of wherever the frame rate feels like
+        self.bounced_this_update = false;
+        let steps = ((dt / (1.0 / 240.0)).ceil() as u32).clamp(1, 32);
+        let h = dt / steps as f32;
+        for _ in 0..steps {
+            let prev_x = self.position.x;
 
-        self.velocity.y += config.gravity * dt;
-        self.velocity *= 1.0 - config.air_drag * dt;
+            self.velocity.y += config.gravity * h;
+            self.velocity *= 1.0 - config.air_drag * h;
 
-        self.position += self.velocity * dt;
-        self.rotation += self.angular_velocity * dt;
+            self.position += self.velocity * h;
+            self.rotation += self.angular_velocity * h;
 
-        self.total_distance += (self.position - prev_pos).length();
+            // horizontal progress only: this telescopes to (x - start.x) regardless of
+            // camera or arc height, and can never run backwards
+            let dx = self.position.x - prev_x;
+            if dx > 0.0 {
+                self.total_distance += dx;
+            }
 
-        if self.position.y + self.height / 2.0 >= ground_y {
-            self.position.y = ground_y - self.height / 2.0;
+            if self.position.y + self.height / 2.0 >= ground_y {
+                self.position.y = ground_y - self.height / 2.0;
 
-            if self.velocity.y > config.min_bounce_velocity {
-                self.velocity.y = -self.velocity.y * config.bounce_damping;
-                self.velocity.x *= config.ground_friction;
-                self.angular_velocity *= 0.8;
-                self.bounce_count += 1;
-                self.bouncing = true;
-            } else {
-                self.velocity.y = 0.0;
-                self.velocity.x *= config.ground_friction;
-                self.angular_velocity *= 0.95;
-                if self.velocity.x.abs() < 5.0 {
-                    self.velocity.x = 0.0;
+                if self.velocity.y > config.min_bounce_velocity {
+                    self.velocity.y = -self.velocity.y * config.bounce_damping;
+                    self.velocity.x *= config.ground_friction;
+                    self.angular_velocity *= 0.8;
+                    self.bounce_count += 1;
+                    self.bouncing = true;
+                    self.bounced_this_update = true;
+                } else {
+                    self.velocity.y = 0.0;
+                    self.velocity.x *= config.ground_friction;
+                    self.angular_velocity *= 0.95;
+                    if self.velocity.x.abs() < 5.0 {
+                        self.velocity.x = 0.0;
+                    }
+                    self.bouncing = false;
                 }
+            } else {
                 self.bouncing = false;
             }
-        } else {
-            self.bouncing = false;
-        }
 
-        if self.velocity.x.abs() < 1.0 && !self.bouncing {
-            self.velocity.x = 0.0;
+            if self.velocity.x.abs() < 1.0 && !self.bouncing {
+                self.velocity.x = 0.0;
+            }
         }
+    }
+
+    pub fn distance_metres(&self) -> f32 {
+        self.total_distance / PX_PER_METER
     }
 
     pub fn is_moving(&self) -> bool {
@@ -334,11 +376,11 @@ mod tests {
 
         for _ in 0..120 {
             p.update(1.0 / 60.0, &config, ground_y);
-            if p.bouncing {
+            if p.bounced_this_update {
                 break;
             }
         }
-        assert!(p.bouncing, "projectile should bounce on the ground");
+        assert!(p.bounce_count > 0, "projectile should bounce on the ground");
         assert!(p.position.y <= ground_y);
         assert!(p.total_distance > 0.0);
     }
@@ -360,6 +402,74 @@ mod tests {
         let r_far = calculate_throw_result(&far, &config, 0.5);
         assert!(r_far.score > r_near.score);
         assert!(!r_near.critical && !r_near.perfect); // mid charge: deterministic
+    }
+
+    #[test]
+    fn distance_is_horizontal_not_arc_length() {
+        let config = PhysicsConfig::default();
+        // straight up lob: lots of travel, almost no distance
+        let mut up = ProjectileState::new(Vec2::new(200.0, 400.0), -1.55, 1200.0, 1.0, 40.0, 30.0);
+        for _ in 0..240 {
+            up.update(1.0 / 60.0, &config, 500.0);
+        }
+        assert!(
+            up.distance_metres() < 15.0,
+            "vertical lob counted {} m",
+            up.distance_metres()
+        );
+        // flat throw: distance matches final displacement from launch
+        let mut flat =
+            ProjectileState::new(Vec2::new(200.0, 400.0), -0.35, 1400.0, 1.0, 40.0, 30.0);
+        for _ in 0..600 {
+            flat.update(1.0 / 60.0, &config, 500.0);
+            if !flat.is_moving() && !flat.bouncing {
+                break;
+            }
+        }
+        let displacement_m = (flat.position.x - flat.start_position.x) / PX_PER_METER;
+        assert!(
+            (flat.distance_metres() - displacement_m).abs() < 0.5,
+            "counter {} vs displacement {}",
+            flat.distance_metres(),
+            displacement_m
+        );
+        assert!(flat.distance_metres() > 30.0);
+    }
+
+    #[test]
+    fn distance_is_frame_rate_independent() {
+        let config = PhysicsConfig::default();
+        let run = |dt: f32| {
+            let mut p = ProjectileState::new(Vec2::new(0.0, 400.0), -0.7, 1500.0, 1.0, 40.0, 30.0);
+            let steps = (6.0 / dt) as usize;
+            for _ in 0..steps {
+                p.update(dt, &config, 500.0);
+                if !p.is_moving() && !p.bouncing {
+                    break;
+                }
+            }
+            p.distance_metres()
+        };
+        let coarse = run(1.0 / 30.0);
+        let fine = run(1.0 / 240.0);
+        assert!(
+            (coarse - fine).abs() < 3.0,
+            "30fps {coarse} m vs 240fps {fine} m"
+        );
+    }
+
+    #[test]
+    fn milestones_cross_once_in_order() {
+        let mut next = MILESTONE_STEP_M;
+        assert_eq!(crossed_milestone(9.9, &mut next), None);
+        assert_eq!(crossed_milestone(10.0, &mut next), Some(10.0));
+        assert_eq!(
+            crossed_milestone(10.0, &mut next),
+            None,
+            "no refire hovering"
+        );
+        assert_eq!(crossed_milestone(25.0, &mut next), Some(20.0));
+        assert_eq!(next, 30.0);
     }
 
     #[test]

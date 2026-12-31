@@ -42,3 +42,5 @@ settings.json
 .cache/
 # release archive (do not commit)
 dell-thrower-1.0.tar.gz
+
+dell-thrower-claude-design-pack.zip

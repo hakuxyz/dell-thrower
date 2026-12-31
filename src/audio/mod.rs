@@ -7,8 +7,10 @@ pub struct AudioManager {
     sounds: HashMap<String, Sound>,
     music: HashMap<String, Sound>,
     current_music: Option<String>,
+    suspended_music: Option<String>,
     settings: AudioSettings,
     enabled: bool,
+    last_played: std::sync::Mutex<HashMap<String, std::time::Instant>>,
 }
 
 impl AudioManager {
@@ -23,16 +25,23 @@ impl AudioManager {
             sounds,
             music,
             current_music: None,
+            suspended_music: None,
             settings: settings.clone(),
             enabled: !settings.mute,
+            last_played: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
     async fn load_sounds(sounds: &mut HashMap<String, Sound>) {
         let sound_files: Vec<(&str, Vec<u8>)> = vec![
+            // 1.wav is the natural release whoosh; 2.wav is the same take cranked ~8x into clipping
             (
                 "throw",
-                include_bytes!("../../assets/audio/sfx/throw.wav").to_vec(),
+                include_bytes!("../../assets/audio/sfx/1.wav").to_vec(),
+            ),
+            (
+                "throw_heavy",
+                include_bytes!("../../assets/audio/sfx/2.wav").to_vec(),
             ),
             (
                 "impact",
@@ -67,14 +76,6 @@ impl AudioManager {
                 include_bytes!("../../assets/audio/sfx/menu_navigate.wav").to_vec(),
             ),
             (
-                "boss_roar",
-                include_bytes!("../../assets/audio/sfx/boss_roar.wav").to_vec(),
-            ),
-            (
-                "boss_hit",
-                include_bytes!("../../assets/audio/sfx/boss_hit.wav").to_vec(),
-            ),
-            (
                 "fan_spin",
                 include_bytes!("../../assets/audio/sfx/fan_spin.wav").to_vec(),
             ),
@@ -87,18 +88,20 @@ impl AudioManager {
                 include_bytes!("../../assets/audio/sfx/success_chime.wav").to_vec(),
             ),
             (
-                "legacy_1",
-                include_bytes!("../../assets/audio/sfx/1.wav").to_vec(),
-            ),
-            (
-                "legacy_2",
-                include_bytes!("../../assets/audio/sfx/2.wav").to_vec(),
+                "achievement_unlock",
+                include_bytes!("../../assets/audio/sfx/achievement_unlock.wav").to_vec(),
             ),
         ];
 
         for (name, data) in sound_files {
-            if let Ok(sound) = audio::load_sound_from_bytes(&data).await {
-                sounds.insert(name.to_string(), sound);
+            match audio::load_sound_from_bytes(&data).await {
+                Ok(sound) => {
+                    sounds.insert(name.to_string(), sound);
+                }
+                Err(e) => {
+                    // silent audio is worse than no audio: say which file failed
+                    eprintln!("[audio] {name} failed to load: {e}");
+                }
             }
         }
     }
@@ -107,15 +110,11 @@ impl AudioManager {
         let music_files: Vec<(&str, Vec<u8>)> = vec![
             (
                 "menu",
-                include_bytes!("../../assets/audio/music/menu.wav").to_vec(),
+                include_bytes!("../../assets/audio/music/menu_greta.ogg").to_vec(),
             ),
             (
                 "gameplay",
                 include_bytes!("../../assets/audio/music/gameplay.wav").to_vec(),
-            ),
-            (
-                "boss",
-                include_bytes!("../../assets/audio/music/boss.wav").to_vec(),
             ),
             (
                 "installation",
@@ -132,23 +131,48 @@ impl AudioManager {
         ];
 
         for (name, data) in music_files {
-            if let Ok(track) = audio::load_sound_from_bytes(&data).await {
-                music.insert(name.to_string(), track);
+            match audio::load_sound_from_bytes(&data).await {
+                Ok(track) => {
+                    music.insert(name.to_string(), track);
+                }
+                Err(e) => {
+                    eprintln!("[audio] music {name} failed to load: {e}");
+                }
             }
         }
     }
 
+    fn claim_cooldown(&self, name: &str) -> bool {
+        // 50ms per sound name: rapid-fire collisions should thud, not machine-gun
+        if let Ok(mut map) = self.last_played.lock() {
+            let now = std::time::Instant::now();
+            if let Some(last) = map.get(name) {
+                if now.duration_since(*last).as_millis() < 50 {
+                    return false;
+                }
+            }
+            map.insert(name.to_string(), now);
+        }
+        true
+    }
+
     pub fn play_sound(&self, name: &str) {
-        if !self.enabled {
+        if !self.enabled || !self.claim_cooldown(name) {
             return;
         }
         if let Some(sound) = self.sounds.get(name) {
-            audio::play_sound_once(sound);
+            audio::play_sound(
+                sound,
+                PlaySoundParams {
+                    looped: false,
+                    volume: self.settings.sfx_volume * self.settings.master_volume,
+                },
+            );
         }
     }
 
     pub fn play_sound_with_volume(&self, name: &str, volume: f32) {
-        if !self.enabled {
+        if !self.enabled || !self.claim_cooldown(name) {
             return;
         }
         if let Some(sound) = self.sounds.get(name) {
@@ -164,8 +188,10 @@ impl AudioManager {
 
     pub fn play_music(&mut self, name: &str) {
         if !self.enabled {
+            self.suspended_music = Some(name.to_string());
             return;
         }
+        self.suspended_music = None;
         if self.current_music.as_deref() == Some(name) {
             return;
         }
@@ -214,9 +240,14 @@ impl AudioManager {
         self.enabled = !mute;
         self.settings.mute = mute;
         if mute {
-            self.stop_music();
-        } else if let Some(current) = self.current_music.clone() {
-            self.play_music(&current);
+            if let Some(current) = self.current_music.take() {
+                if let Some(music) = self.music.get(&current) {
+                    audio::stop_sound(music);
+                }
+                self.suspended_music = Some(current);
+            }
+        } else if let Some(suspended) = self.suspended_music.take() {
+            self.play_music(&suspended);
         }
     }
 
@@ -243,6 +274,7 @@ impl AudioManager {
             sounds: HashMap::new(),
             music: HashMap::new(),
             current_music: None,
+            suspended_music: None,
             settings: AudioSettings {
                 master_volume: 1.0,
                 music_volume: 1.0,
@@ -250,6 +282,7 @@ impl AudioManager {
                 mute: true,
             },
             enabled: false,
+            last_played: std::sync::Mutex::new(HashMap::new()),
         }
     }
 }

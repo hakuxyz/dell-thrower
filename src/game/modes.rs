@@ -16,10 +16,10 @@ use crate::ui::{
 pub enum GameMode {
     Story,
     Endless,
-    BossRush,
     Sandbox,
     InstallationChallenge,
     ThrowingRange,
+    Surfers,
 }
 
 pub struct GameModes {
@@ -31,6 +31,14 @@ pub struct GameModes {
     throwing_range_targets: Vec<RangeTarget>,
     throwing_range_score: u32,
     throwing_range_shots: u32,
+    range_was_charging: bool,
+    classic_open: bool,
+    surfer_selected: bool,
+    tutorial_selected: bool,
+    surfers_unlocked: bool,
+    defense_note_timer: f32,
+    hub_buttons: Vec<Button>,
+    back_button: Button,
 }
 
 #[derive(Debug, Clone)]
@@ -93,13 +101,6 @@ impl GameModes {
                 true,
             ),
             (
-                GameMode::BossRush,
-                "BOSS RUSH",
-                "Face all bosses in sequence",
-                "⚔️",
-                false,
-            ),
-            (
                 GameMode::Sandbox,
                 "SANDBOX",
                 "Free physics playground",
@@ -151,7 +152,77 @@ impl GameModes {
             throwing_range_targets,
             throwing_range_score: 0,
             throwing_range_shots: 0,
+            range_was_charging: false,
+            classic_open: false,
+            surfer_selected: false,
+            tutorial_selected: false,
+            surfers_unlocked: true,
+            defense_note_timer: 0.0,
+            hub_buttons: vec![
+                Button::new(Rect::new(0.0, 0.0, 10.0, 10.0), "Classic"),
+                Button::new(Rect::new(0.0, 0.0, 10.0, 10.0), "Surfers"),
+                Button::new(Rect::new(0.0, 0.0, 10.0, 10.0), "Defense"),
+            ],
+            back_button: Button::new(Rect::new(0.0, 0.0, 10.0, 10.0), "Back"),
         }
+    }
+
+    pub fn reset_on_entry(&mut self) {
+        self.selected_mode = None;
+        self.return_to_menu = false;
+        self.range_was_charging = false;
+        self.classic_open = false;
+        self.surfer_selected = false;
+        self.defense_note_timer = 0.0;
+    }
+
+    fn door_rects(view: &crate::ui::View) -> [Rect; 3] {
+        let xs = [56.0, view.w / 2.0 - 184.0, view.w - 424.0];
+        [
+            Rect::new(xs[0], 180.0, 368.0, 380.0),
+            Rect::new(xs[1], 180.0, 368.0, 380.0),
+            Rect::new(xs[2], 180.0, 368.0, 380.0),
+        ]
+    }
+
+    fn variant_rows(view: &crate::ui::View) -> Vec<(GameMode, Rect, &'static str)> {
+        let compact = view.h < 660.0;
+        let y0 = if compact { 120.0 } else { 150.0 };
+        let step = if compact { 56.0 } else { 74.0 };
+        let h = if compact { 48.0 } else { 62.0 };
+        let defs: [(GameMode, &str); 4] = [
+            (GameMode::Story, "Story throws in the car park"),
+            (GameMode::Endless, "Throw until you cannot throw any more"),
+            (GameMode::ThrowingRange, "Practice aim and power"),
+            (GameMode::Sandbox, "Free physics playground"),
+        ];
+        defs.iter()
+            .enumerate()
+            .map(|(i, (m, d))| (*m, Rect::new(56.0, y0 + i as f32 * step, 640.0, h), *d))
+            .collect()
+    }
+
+    pub fn take_surfer_selected(&mut self) -> bool {
+        let was = self.surfer_selected;
+        self.surfer_selected = false;
+        was
+    }
+
+    pub fn take_tutorial_selected(&mut self) -> bool {
+        let was = self.tutorial_selected;
+        self.tutorial_selected = false;
+        was
+    }
+
+    fn tutorial_chip_rect(door: &Rect) -> Rect {
+        Rect::new(door.x + 24.0, door.y + 314.0, 150.0, 36.0)
+    }
+
+    fn tutorial_chip_clicked(&self, door: &Rect, view: &crate::ui::View, mouse: &Vec2) -> bool {
+        self.surfers_unlocked
+            && Self::tutorial_chip_rect(door).contains(*mouse)
+            && is_mouse_button_released(MouseButton::Left)
+            && view.w > 0.0
     }
 
     fn create_range_targets() -> Vec<RangeTarget> {
@@ -200,39 +271,92 @@ impl GameModes {
     }
 
     pub fn update(&mut self, dt: f32, audio: &mut AudioManager, settings: &Settings) {
-        for (i, btn) in self.mode_buttons.iter_mut().enumerate() {
-            // cards are laid out from the current window size, not construction size
-            let row = i / 2;
-            let col = i % 2;
-            let x = screen_width() / 2.0 - 320.0 + col as f32 * 340.0;
-            let y = 200.0 + row as f32 * 180.0;
-            btn.rect = Rect::new(x, y, 300.0, 160.0);
-            btn.button.rect = Rect::new(btn.rect.x, btn.rect.y + 100.0, 300.0, 50.0);
-            btn.button.style = if btn.unlocked {
-                ButtonStyle::Primary
-            } else {
-                ButtonStyle::Disabled
-            };
-            btn.button.enabled = btn.unlocked;
-            if btn.button.update(dt, mouse_pos()) {
-                self.selected_mode = Some(btn.mode);
-                audio.play_sound("menu_select");
-            }
+        let view = crate::ui::View::new(
+            settings.ui_scale() * if settings.larger_text() { 1.2 } else { 1.0 },
+        );
+        let mouse = view.mouse();
+        let screen_mouse = Vec2::from(mouse_position());
+
+        if self.defense_note_timer > 0.0 {
+            self.defense_note_timer -= dt;
         }
 
         if settings.controls.menu_key.pressed() {
-            self.return_to_menu = true;
+            if self.classic_open {
+                self.classic_open = false;
+            } else {
+                self.return_to_menu = true;
+            }
+            return;
+        }
+
+        if self.classic_open {
+            // variant rows reuse the persistent mode buttons (screen-space rects)
+            for (mode, row, _desc) in Self::variant_rows(&view) {
+                let Some(btn) = self.mode_buttons.iter_mut().find(|b| b.mode == mode) else {
+                    continue;
+                };
+                btn.rect = row;
+                btn.button.rect = view.rect(row);
+                btn.button.style = if btn.unlocked {
+                    ButtonStyle::Primary
+                } else {
+                    ButtonStyle::Disabled
+                };
+                btn.button.enabled = btn.unlocked;
+                if btn.button.update(dt, screen_mouse) {
+                    self.selected_mode = Some(btn.mode);
+                    audio.play_sound("menu_select");
+                }
+            }
+            self.back_button.rect = view.rect(Rect::new(56.0, view.h - 84.0, 180.0, 52.0));
+            if self.back_button.update(dt, screen_mouse) {
+                self.classic_open = false;
+                audio.play_sound("menu_navigate");
+            }
+            return;
+        }
+
+        let doors = Self::door_rects(&view);
+        for (i, door) in doors.iter().enumerate() {
+            let btn = &mut self.hub_buttons[i];
+            btn.rect = view.rect(*door);
+            btn.enabled = true; // defense door stays clickable for its locked note
+            if btn.update(dt, screen_mouse) {
+                match i {
+                    0 => {
+                        self.classic_open = true;
+                        audio.play_sound("menu_select");
+                    }
+                    1 => {
+                        if self.tutorial_chip_clicked(door, &view, &mouse) {
+                            self.tutorial_selected = true;
+                            audio.play_sound("menu_select");
+                        } else if self.surfers_unlocked {
+                            self.surfer_selected = true;
+                            audio.play_sound("menu_select");
+                        } else {
+                            self.defense_note_timer = 2.0;
+                        }
+                    }
+                    _ => {
+                        self.defense_note_timer = 2.0;
+                        audio.play_sound("error_beep");
+                    }
+                }
+            }
+            let _ = mouse;
         }
     }
 
     pub fn sync_unlocks(&mut self, unlocked: &[crate::save::GameModeSave]) {
+        self.surfers_unlocked = unlocked.contains(&crate::save::GameModeSave::Surfers);
         for btn in &mut self.mode_buttons {
             btn.unlocked = unlocked.iter().any(|m| {
                 matches!(
                     (btn.mode, m),
                     (GameMode::Story, crate::save::GameModeSave::Story)
                         | (GameMode::Endless, crate::save::GameModeSave::Endless)
-                        | (GameMode::BossRush, crate::save::GameModeSave::BossRush)
                         | (GameMode::Sandbox, crate::save::GameModeSave::Sandbox)
                         | (
                             GameMode::InstallationChallenge,
@@ -242,13 +366,14 @@ impl GameModes {
                             GameMode::ThrowingRange,
                             crate::save::GameModeSave::ThrowingRange
                         )
+                        | (GameMode::Surfers, crate::save::GameModeSave::Surfers)
                 )
             });
         }
     }
 
-    pub fn get_selected_mode(&self) -> Option<GameMode> {
-        self.selected_mode
+    pub fn get_selected_mode(&mut self) -> Option<GameMode> {
+        self.selected_mode.take()
     }
 
     pub fn should_return(&self) -> bool {
@@ -355,11 +480,12 @@ impl GameModes {
             }
         }
 
-        if throwing.phase == crate::game::throwing::ThrowPhase::Aiming
-            && settings.controls.throw_key.down()
-        {
+        // count on release. holding the button is not ninety throws.
+        let charging = throwing.phase == crate::game::throwing::ThrowPhase::Charging;
+        if self.range_was_charging && !charging {
             self.throwing_range_shots += 1;
         }
+        self.range_was_charging = charging;
 
         if is_key_pressed(KeyCode::R) {
             self.reset_range();
@@ -374,133 +500,344 @@ impl GameModes {
         self.throwing_range_targets = Self::create_range_targets();
         self.throwing_range_score = 0;
         self.throwing_range_shots = 0;
+        self.range_was_charging = false;
     }
 
     pub fn should_return_from_range(&self) -> bool {
         self.return_to_menu
     }
 
-    pub fn draw(&self, _assets: &AssetManager, ui: &UiManager) {
+    pub fn draw(&self, assets: &AssetManager, ui: &UiManager, settings: &Settings) {
+        use crate::ui::{plate, INK, PAPER, SILVER};
+
+        // car-park backdrop, cover-fit
+        if let Some(tex) = assets.art("bg_throw_carpark") {
+            let scale = (screen_width() / tex.width()).max(screen_height() / tex.height());
+            let dest = vec2(tex.width() * scale, tex.height() * scale);
+            draw_texture_ex(
+                tex,
+                (screen_width() - dest.x) / 2.0,
+                (screen_height() - dest.y) / 2.0,
+                Color::new(1.0, 1.0, 1.0, 1.0),
+                DrawTextureParams {
+                    dest_size: Some(dest),
+                    ..Default::default()
+                },
+            );
+        } else {
+            draw_rectangle(
+                0.0,
+                0.0,
+                screen_width(),
+                screen_height(),
+                ui.theme.background,
+            );
+        }
         draw_rectangle(
             0.0,
             0.0,
             screen_width(),
             screen_height(),
-            ui.theme.background,
+            Color::new(INK.r, INK.g, INK.b, 0.35),
         );
 
-        let title = "GAME MODES";
-        let title_dims = measure_text(title, ui.font("bold"), 40, 1.0);
+        let view = crate::ui::View::new(
+            settings.ui_scale() * if settings.larger_text() { 1.2 } else { 1.0 },
+        );
+        let s = view.s;
+        let mouse = view.mouse();
+
+        let title = if self.classic_open {
+            "CLASSIC THROWER"
+        } else {
+            "PLAY"
+        };
         draw_text_ex(
             title,
-            screen_width() / 2.0 - title_dims.width / 2.0,
-            80.0,
+            56.0 * s,
+            72.0 * s,
             TextParams {
-                font: ui.font("bold"),
-                font_size: 40,
-                color: ui.theme.primary,
+                font: ui.font("condensed-bold"),
+                font_size: (56.0 * s) as u16,
+                color: PAPER,
                 ..Default::default()
             },
         );
 
-        for btn in &self.mode_buttons {
-            let bg_color = if btn.unlocked {
-                ui.theme.surface
-            } else {
-                Color::new(0.08, 0.08, 0.1, 1.0)
-            };
-            let border_color = if btn.unlocked {
-                ui.theme.border
-            } else {
-                Color::new(0.15, 0.15, 0.18, 1.0)
-            };
-
-            draw_rectangle_rounded(btn.rect, 0.1, 16, bg_color);
-            draw_rectangle_rounded_lines(btn.rect, 0.1, 16, 2.0, border_color);
-
-            let icon_dims = measure_text(btn.icon, ui.font("regular"), 48, 1.0);
-            let icon_color = if btn.unlocked {
-                ui.theme.primary
-            } else {
-                ui.theme.text_disabled
-            };
-            draw_text_ex(
-                btn.icon,
-                btn.rect.center().x - icon_dims.width / 2.0,
-                btn.rect.y + 70.0,
-                TextParams {
-                    font: ui.font("regular"),
-                    font_size: 48,
-                    color: icon_color,
-                    ..Default::default()
-                },
-            );
-
-            let label_dims = measure_text(btn.label, ui.font("bold"), 18, 1.0);
-            let label_color = if btn.unlocked {
-                ui.theme.text_primary
-            } else {
-                ui.theme.text_disabled
-            };
-            draw_text_ex(
-                btn.label,
-                btn.rect.center().x - label_dims.width / 2.0,
-                btn.rect.y + 115.0,
-                TextParams {
-                    font: ui.font("bold"),
-                    font_size: 18,
-                    color: label_color,
-                    ..Default::default()
-                },
-            );
-
-            let desc_dims = measure_text(btn.description, ui.font("regular"), 12, 1.0);
-            let desc_color = if btn.unlocked {
-                ui.theme.text_secondary
-            } else {
-                ui.theme.text_disabled
-            };
-            draw_text_ex(
-                btn.description,
-                btn.rect.center().x - desc_dims.width / 2.0,
-                btn.rect.y + 140.0,
-                TextParams {
-                    font: ui.font("regular"),
-                    font_size: 12,
-                    color: desc_color,
-                    ..Default::default()
-                },
-            );
-
-            if !btn.unlocked {
-                let lock_text = "🔒 LOCKED";
-                let lock_dims = measure_text(lock_text, ui.font("bold"), 14, 1.0);
+        if self.classic_open {
+            for (mode, row, desc) in Self::variant_rows(&view) {
+                let Some(btn) = self.mode_buttons.iter().find(|b| b.mode == mode) else {
+                    continue;
+                };
+                let rect = view.rect(row);
+                let hovered = btn.unlocked && row.contains(mouse);
+                let fill = if !btn.unlocked {
+                    crate::ui::rgb(0x241D45)
+                } else if hovered {
+                    SILVER
+                } else {
+                    INK
+                };
+                plate(rect, 12.0 * s, fill, 3.0 * s);
+                let text_col = if hovered && btn.unlocked { INK } else { PAPER };
+                let sub_col = if hovered && btn.unlocked {
+                    INK
+                } else {
+                    ui.theme.text_secondary
+                };
+                let icon_name = match mode {
+                    GameMode::Story => "icon_story",
+                    GameMode::Endless => "icon_play",
+                    GameMode::ThrowingRange => "icon_records",
+                    GameMode::Sandbox => "icon_workshop",
+                    _ => "icon_play",
+                };
+                if let Some(tex) = assets.art(icon_name) {
+                    let d = vec2(36.0 * s, 36.0 * s);
+                    draw_texture_ex(
+                        tex,
+                        rect.x + 18.0 * s,
+                        rect.center().y - d.y / 2.0,
+                        if btn.unlocked {
+                            ui.theme.primary
+                        } else {
+                            ui.theme.text_disabled
+                        },
+                        DrawTextureParams {
+                            dest_size: Some(d),
+                            ..Default::default()
+                        },
+                    );
+                }
                 draw_text_ex(
-                    lock_text,
-                    btn.rect.center().x - lock_dims.width / 2.0,
-                    btn.rect.y + 80.0,
+                    btn.label,
+                    rect.x + 68.0 * s,
+                    rect.y + 30.0 * s,
                     TextParams {
-                        font: ui.font("bold"),
-                        font_size: 14,
-                        color: ui.theme.text_disabled,
+                        font: ui.font("condensed-bold"),
+                        font_size: (26.0 * s) as u16,
+                        color: text_col,
+                        ..Default::default()
+                    },
+                );
+                draw_text_ex(
+                    desc,
+                    rect.x + 68.0 * s,
+                    rect.bottom() - 10.0 * s,
+                    TextParams {
+                        font: ui.font("regular"),
+                        font_size: (16.0 * s) as u16,
+                        color: sub_col,
+                        ..Default::default()
+                    },
+                );
+                if !btn.unlocked {
+                    if let Some(tex) = assets.art("icon_lock") {
+                        let d = vec2(28.0 * s, 28.0 * s);
+                        draw_texture_ex(
+                            tex,
+                            rect.right() - 44.0 * s,
+                            rect.center().y - d.y / 2.0,
+                            ui.theme.text_disabled,
+                            DrawTextureParams {
+                                dest_size: Some(d),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    draw_text_ex(
+                        "LOCKED",
+                        rect.right() - 130.0 * s,
+                        rect.center().y + 6.0 * s,
+                        TextParams {
+                            font: ui.font("condensed-bold"),
+                            font_size: (18.0 * s) as u16,
+                            color: ui.theme.text_disabled,
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+            self.back_button
+                .draw(&ui.theme, ui.font("condensed-bold"), 20.0 * s);
+        } else {
+            let doors = Self::door_rects(&view);
+            let door_defs: [(&str, &str, &str, &str); 3] = [
+                (
+                    "dell_tower_panic",
+                    "Classic Thrower",
+                    "Car park",
+                    "Story, Endless, Range, Sandbox",
+                ),
+                (
+                    "dell_laptop_calm",
+                    "Deller Surfers",
+                    "Corridors",
+                    "Outrun the Thrower. Get caught, get thrown.",
+                ),
+                (
+                    "tower_fan",
+                    "Dell Defense",
+                    "Server closet",
+                    "The last install USB needs guarding.",
+                ),
+            ];
+            for (i, door) in doors.iter().enumerate() {
+                let (art_name, label, place, desc) = door_defs[i];
+                let rect = view.rect(*door);
+                let hovered = door.contains(mouse) && !(i == 1 && !self.surfers_unlocked);
+                let fill = if hovered { SILVER } else { INK };
+                plate(rect, 16.0 * s, fill, 4.0 * s);
+                let text_col = if hovered { INK } else { PAPER };
+                let art_rect = Rect::new(
+                    rect.x + 16.0 * s,
+                    rect.y + 16.0 * s,
+                    rect.w - 32.0 * s,
+                    170.0 * s,
+                );
+                plate(art_rect, 10.0 * s, crate::ui::rgb(0x2A2150), 0.0);
+                if let Some(tex) = assets.art(art_name) {
+                    let sc = ((art_rect.w - 24.0 * s) / tex.width())
+                        .min((art_rect.h - 16.0 * s) / tex.height());
+                    let d = vec2(tex.width() * sc, tex.height() * sc);
+                    draw_texture_ex(
+                        tex,
+                        art_rect.center().x - d.x / 2.0,
+                        art_rect.center().y - d.y / 2.0,
+                        Color::new(1.0, 1.0, 1.0, 1.0),
+                        DrawTextureParams {
+                            dest_size: Some(d),
+                            ..Default::default()
+                        },
+                    );
+                }
+                draw_text_ex(
+                    label,
+                    rect.x + 24.0 * s,
+                    rect.y + 230.0 * s,
+                    TextParams {
+                        font: ui.font("condensed-bold"),
+                        font_size: (36.0 * s) as u16,
+                        color: text_col,
+                        ..Default::default()
+                    },
+                );
+                draw_text_ex(
+                    place,
+                    rect.x + 24.0 * s,
+                    rect.y + 258.0 * s,
+                    TextParams {
+                        font: ui.font("condensed"),
+                        font_size: (18.0 * s) as u16,
+                        color: if hovered { INK } else { ui.theme.primary },
+                        ..Default::default()
+                    },
+                );
+                draw_text_ex(
+                    desc,
+                    rect.x + 24.0 * s,
+                    rect.y + 292.0 * s,
+                    TextParams {
+                        font: ui.font("regular"),
+                        font_size: (16.0 * s) as u16,
+                        color: if hovered {
+                            INK
+                        } else {
+                            ui.theme.text_secondary
+                        },
+                        ..Default::default()
+                    },
+                );
+                if i == 2 {
+                    // defense is a later expansion: plate it honestly as locked
+                    let chip =
+                        Rect::new(rect.x + 24.0 * s, rect.y + 322.0 * s, 150.0 * s, 36.0 * s);
+                    plate(chip, 8.0 * s, crate::ui::rgb(0x241D45), 3.0 * s);
+                    if let Some(tex) = assets.art("icon_lock") {
+                        let d = vec2(22.0 * s, 22.0 * s);
+                        draw_texture_ex(
+                            tex,
+                            chip.x + 10.0 * s,
+                            chip.center().y - d.y / 2.0,
+                            ui.theme.text_disabled,
+                            DrawTextureParams {
+                                dest_size: Some(d),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                    draw_text_ex(
+                        "COMING LATER",
+                        chip.x + 40.0 * s,
+                        chip.center().y + 6.0 * s,
+                        TextParams {
+                            font: ui.font("condensed-bold"),
+                            font_size: (18.0 * s) as u16,
+                            color: ui.theme.text_disabled,
+                            ..Default::default()
+                        },
+                    );
+                }
+                if i == 1 && self.surfers_unlocked {
+                    let chip_v = Self::tutorial_chip_rect(door);
+                    let chip = view.rect(chip_v);
+                    let chip_hover = chip_v.contains(mouse);
+                    plate(chip, 8.0 * s, if chip_hover { PAPER } else { INK }, 3.0 * s);
+                    let label = "TUTORIAL";
+                    let ld = measure_text(label, ui.font("condensed-bold"), (16.0 * s) as u16, 1.0);
+                    draw_text_ex(
+                        label,
+                        chip.center().x - ld.width / 2.0,
+                        chip.center().y + 6.0 * s,
+                        TextParams {
+                            font: ui.font("condensed-bold"),
+                            font_size: (16.0 * s) as u16,
+                            color: if chip_hover { INK } else { PAPER },
+                            ..Default::default()
+                        },
+                    );
+                }
+                if i == 1 && !self.surfers_unlocked {
+                    draw_text_ex(
+                        "LOCKED",
+                        rect.x + 24.0 * s,
+                        rect.y + 342.0 * s,
+                        TextParams {
+                            font: ui.font("condensed-bold"),
+                            font_size: (18.0 * s) as u16,
+                            color: ui.theme.text_disabled,
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+            if self.defense_note_timer > 0.0 {
+                let text = "Dell Defense arrives after Surfers";
+                let d = measure_text(text, ui.font("condensed-bold"), (24.0 * s) as u16, 1.0);
+                draw_text_ex(
+                    text,
+                    screen_width() / 2.0 - d.width / 2.0,
+                    600.0 * s,
+                    TextParams {
+                        font: ui.font("condensed-bold"),
+                        font_size: (24.0 * s) as u16,
+                        color: PAPER,
                         ..Default::default()
                     },
                 );
             }
-
-            btn.button.draw(&ui.theme, ui.font("bold"), 16.0);
         }
 
-        let hint = "Press ESC to return";
-        let hint_dims = measure_text(hint, ui.font("regular"), 14, 1.0);
+        let hint = "Esc: back";
+        let hd = measure_text(hint, ui.font("regular"), (16.0 * s) as u16, 1.0);
         draw_text_ex(
             hint,
-            screen_width() / 2.0 - hint_dims.width / 2.0,
-            screen_height() - 30.0,
+            screen_width() / 2.0 - hd.width / 2.0,
+            screen_height() - 28.0 * s,
             TextParams {
                 font: ui.font("regular"),
-                font_size: 14,
-                color: ui.theme.text_disabled,
+                font_size: (16.0 * s) as u16,
+                color: ui.theme.text_secondary,
                 ..Default::default()
             },
         );
@@ -580,7 +917,7 @@ impl GameModes {
             },
         );
 
-        let hint = "ESC: Menu | Click+Drag: Spawn objects | R: Reset";
+        let hint = "Click+Drag: Spawn objects | R: Reset";
         let hint_dims = measure_text(hint, ui.font("regular"), 14, 1.0);
         draw_text_ex(
             hint,
@@ -600,6 +937,7 @@ impl GameModes {
         assets: &AssetManager,
         ui: &UiManager,
         throwing: &ThrowingGameplay,
+        progression: &Progression,
     ) {
         draw_rectangle(
             0.0,
@@ -672,59 +1010,52 @@ impl GameModes {
             }
         }
 
-        throwing.draw(assets, ui, &Progression::new());
+        throwing.draw(assets, ui, progression);
 
+        // range info lives in its own strip at the top center, clear of the
+        // distance HUD (left), bolts + pause plates (right) and bottom text
+        let cx = screen_width() / 2.0;
+        let strip = Rect::new(cx - 190.0, 14.0, 380.0, 86.0);
+        crate::ui::plate(strip, 10.0, crate::ui::INK, 2.0);
         let title = "THROWING RANGE";
-        let _title_dims = measure_text(title, ui.font("bold"), 32, 1.0);
+        let title_dims = measure_text(title, ui.font("condensed-bold"), 24, 1.0);
         draw_text_ex(
             title,
-            20.0,
-            50.0,
+            cx - title_dims.width / 2.0,
+            44.0,
             TextParams {
-                font: ui.font("bold"),
-                font_size: 32,
-                color: ui.theme.primary,
-                ..Default::default()
-            },
-        );
-
-        let score_text = format!("SCORE: {}", self.throwing_range_score);
-        let score_dims = measure_text(&score_text, ui.font("bold"), 24, 1.0);
-        draw_text_ex(
-            &score_text,
-            screen_width() - 20.0 - score_dims.width,
-            50.0,
-            TextParams {
-                font: ui.font("bold"),
+                font: ui.font("condensed-bold"),
                 font_size: 24,
                 color: ui.theme.primary,
                 ..Default::default()
             },
         );
-
-        let shots_text = format!("SHOTS: {}", self.throwing_range_shots);
-        let shots_dims = measure_text(&shots_text, ui.font("regular"), 16, 1.0);
+        let score_text = format!(
+            "SCORE {}  ·  SHOTS {}",
+            self.throwing_range_score, self.throwing_range_shots
+        );
+        let score_dims = measure_text(&score_text, ui.font("bold"), 18, 1.0);
         draw_text_ex(
-            &shots_text,
-            screen_width() - 20.0 - shots_dims.width,
-            85.0,
+            &score_text,
+            cx - score_dims.width / 2.0,
+            76.0,
             TextParams {
-                font: ui.font("regular"),
-                font_size: 16,
-                color: ui.theme.text_secondary,
+                font: ui.font("bold"),
+                font_size: 18,
+                color: crate::ui::PAPER,
                 ..Default::default()
             },
         );
 
-        let hint = "ESC: Menu | R: Reset Targets | SPACE/LMB: Throw";
-        let hint_dims = measure_text(hint, ui.font("regular"), 14, 1.0);
+        let hint = "R reset · ESC pause";
+        let hint_dims = measure_text(hint, ui.font("regular"), 13, 1.0);
         draw_text_ex(
             hint,
-            screen_width() / 2.0 - hint_dims.width / 2.0,
-            screen_height() - 30.0,
+            cx - hint_dims.width / 2.0,
+            screen_height() - 12.0,
             TextParams {
                 font: ui.font("regular"),
-                font_size: 14,
+                font_size: 13,
                 color: ui.theme.text_secondary,
                 ..Default::default()
             },
