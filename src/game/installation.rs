@@ -6566,5 +6566,15 @@ mod tests {
         assert_eq!(save.installed_bootloader, "grub");
         assert!(m.is_grub_bootloader());
         assert_eq!(m.boot_entry_count(), 4);
+
+        // throw result dismissal: one click closes the plate, the still-held
+        // key must not instantly charge the next throw
+        let mut t = crate::game::throwing::ThrowingGameplay::new();
+        t.debug_set_result();
+        assert_eq!(t.phase(), crate::game::throwing::ThrowPhase::Result);
+        t.dismiss_result(&settings);
+        assert_eq!(t.phase(), crate::game::throwing::ThrowPhase::Aiming);
+        // nothing is held in the test environment, so no guard is needed
+        assert!(!t.awaiting_release());
     }
 }

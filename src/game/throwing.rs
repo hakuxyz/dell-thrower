@@ -37,6 +37,7 @@ pub struct ThrowingGameplay {
     combo: u32,
     last_throw_result: Option<crate::physics::ThrowResult>,
     show_result_timer: f32,
+    await_throw_release: bool,
     return_to_menu: bool,
     paused: bool,
     pause_button: Button,
@@ -88,6 +89,7 @@ impl ThrowingGameplay {
             combo: 0,
             last_throw_result: None,
             show_result_timer: 0.0,
+            await_throw_release: false,
             return_to_menu: false,
             paused: false,
             pause_button,
@@ -147,6 +149,7 @@ impl ThrowingGameplay {
 
     pub fn reset_for_story(&mut self) {
         self.phase = ThrowPhase::Aiming;
+        self.await_throw_release = false;
         self.projectile = None;
         self.charge = 0.0;
         self.charge_time = 0.0;
@@ -261,6 +264,17 @@ impl ThrowingGameplay {
             }
         }
 
+        // on the result plate, ESC and Enter just close it. the throw key
+        // cannot be allowed to also start the next charge (see dismiss_result).
+        if self.phase == ThrowPhase::Result
+            && (settings.controls.menu_key.pressed()
+                || is_key_pressed(KeyCode::Enter)
+                || is_key_pressed(KeyCode::KpEnter))
+        {
+            self.dismiss_result(settings);
+            return;
+        }
+
         // pause icon and ESC/P work in every phase. the icon click is consumed
         // here, before charge input can steal it and throw again.
         if self.pause_button.update(dt, Vec2::from(mouse_position()))
@@ -305,6 +319,13 @@ impl ThrowingGameplay {
             self.aim_angle += (target - self.aim_angle) * 0.35;
         } else {
             self.aim_angle = target;
+        }
+
+        if self.await_throw_release {
+            if settings.controls.throw_key.down() {
+                return;
+            }
+            self.await_throw_release = false;
         }
 
         if settings.controls.throw_key.down() {
@@ -511,13 +532,35 @@ impl ThrowingGameplay {
         }
     }
 
+    pub(crate) fn dismiss_result(&mut self, settings: &Settings) {
+        self.phase = ThrowPhase::Aiming;
+        self.projectile = None;
+        self.camera_offset = Vec2::ZERO;
+        self.last_throw_result = None;
+        // the click (or space) that closed the plate is usually still held.
+        // aiming must wait for a real release and a fresh press, otherwise
+        // one click dismisses the result and instantly charges the next throw.
+        self.await_throw_release = settings.controls.throw_key.down();
+    }
+
+    pub(crate) fn phase(&self) -> ThrowPhase {
+        self.phase
+    }
+
+    pub(crate) fn awaiting_release(&self) -> bool {
+        self.await_throw_release
+    }
+
+    #[cfg(test)]
+    pub(crate) fn debug_set_result(&mut self) {
+        self.phase = ThrowPhase::Result;
+        self.show_result_timer = 5.0;
+    }
+
     fn update_result(&mut self, dt: f32, settings: &Settings) {
         self.show_result_timer -= dt;
         if self.show_result_timer <= 0.0 || settings.controls.throw_key.pressed() {
-            self.phase = ThrowPhase::Aiming;
-            self.projectile = None;
-            self.camera_offset = Vec2::ZERO;
-            self.last_throw_result = None;
+            self.dismiss_result(settings);
         }
     }
 
@@ -1054,7 +1097,7 @@ impl ThrowingGameplay {
             );
         }
 
-        let hint = "Press your throw key to go again";
+        let hint = "ESC / Enter / Click: continue, then throw when ready";
         let hint_dims = measure_text(hint, ui.font("regular"), 14, 1.0);
         draw_text_ex(
             hint,
