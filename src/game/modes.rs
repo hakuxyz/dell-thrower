@@ -824,7 +824,6 @@ impl GameModes {
                 let text_col = if hovered { INK } else { PAPER };
                 let (label, icon_name) = match kind {
                     0 => ("REPAIR DELLS", "icon_workshop"),
-                    _ => ("NEXT SHIFT", "icon_lock"),
                     1 => {
                         if self.installed {
                             ("MANAGE HALIADE", "icon_story")
