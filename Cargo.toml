@@ -1,6 +1,6 @@
 [package]
 name = "dell-thrower-2"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Dell Thrower 2 - A stylized 2D arcade game with HaliadeSYS installation disaster"
 authors = ["hakuxyz"]

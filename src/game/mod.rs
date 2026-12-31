@@ -1,3 +1,4 @@
+pub mod defense;
 pub mod garage;
 pub mod installation;
 pub mod menu;
@@ -30,6 +31,7 @@ pub enum GameState {
     ThrowingRange,
     Surfers,
     RepairDells,
+    DellDefense,
     Exit,
 }
 
@@ -49,6 +51,8 @@ pub struct Game {
     modes: modes::GameModes,
     surfers: surfers::DellerSurfers,
     repair: repair::RepairDells,
+    defense: defense::DefenseMode,
+    pending_manage: bool,
     transition: Transition,
     show_continue: bool,
     achievement_unlock_queue: std::collections::VecDeque<crate::game::progression::Achievement>,
@@ -103,6 +107,8 @@ impl Game {
             modes: modes::GameModes::new(),
             surfers: surfers::DellerSurfers::new(equipped_dell),
             repair: repair::RepairDells::new(),
+            defense: defense::DefenseMode::new(),
+            pending_manage: false,
             transition: Transition::new(),
             show_continue,
             achievement_unlock_queue: std::collections::VecDeque::new(),
@@ -138,6 +144,10 @@ impl Game {
             p.repair_streak = s.repair_streak;
             p.best_repair_streak = s.best_repair_streak;
             p.total_repair_seconds = s.total_repair_seconds;
+            p.defense_best_wave = s.defense_best_wave;
+            p.defense_kills = s.defense_kills;
+            p.defense_placed = s.defense_placed;
+            p.defense_upgrades = s.defense_upgrades;
             p.critical_hits = s.critical_hits;
             p.perfect_throws = s.perfect_throws;
             p.bolts_collected = s.bolts_collected;
@@ -235,6 +245,10 @@ impl Game {
         s.statistics.repair_streak = p.repair_streak;
         s.statistics.best_repair_streak = p.best_repair_streak;
         s.statistics.total_repair_seconds = p.total_repair_seconds;
+        s.statistics.defense_best_wave = p.defense_best_wave;
+        s.statistics.defense_kills = p.defense_kills;
+        s.statistics.defense_placed = p.defense_placed;
+        s.statistics.defense_upgrades = p.defense_upgrades;
         self.save_data = s;
     }
 
@@ -304,7 +318,12 @@ impl Game {
             GameState::Statistics => self.progression.show_statistics = true,
             GameState::Settings => self.ui.reset_settings_screen(),
             GameState::InstallationMission => {
-                self.installation = installation::InstallationMission::new();
+                if self.pending_manage {
+                    // manage flow prepared its mission before the transition
+                    self.pending_manage = false;
+                } else {
+                    self.installation = installation::InstallationMission::new();
+                }
                 self.audio.play_music("installation");
             }
             GameState::Gameplay => self.audio.play_music("gameplay"),
@@ -313,12 +332,14 @@ impl Game {
                 self.repair.reset(&self.progression);
                 self.audio.play_music("gameplay");
             }
+            GameState::DellDefense => self.audio.play_music("gameplay"),
             _ => {}
         }
     }
 
     fn on_state_exit(&mut self, state: GameState) {
         match state {
+            GameState::DellDefense => self.audio.stop_looped(),
             GameState::Gameplay => self.throwing.cleanup(),
             GameState::InstallationMission => self.installation.cleanup(),
             _ => {}
@@ -446,20 +467,61 @@ impl Game {
                 }
             }
             GameState::InstallationMission => {
-                self.installation
-                    .update(dt, &mut self.audio, &mut self.save_data, &self.settings);
+                // the installer writes into the live progression save. writing
+                // the startup snapshot instead meant installation_complete
+                // never reached the achievement evaluator during the session.
+                self.installation.update(
+                    dt,
+                    &mut self.audio,
+                    &mut self.progression.save_data,
+                    &self.settings,
+                );
+                self.save_data.installation_complete =
+                    self.progression.save_data.installation_complete;
+                self.save_data.installation_phase = self.progression.save_data.installation_phase;
+                self.save_data.installations_completed =
+                    self.progression.save_data.installations_completed;
+                self.save_data.installed_hostname =
+                    self.progression.save_data.installed_hostname.clone();
+                self.save_data.installed_init = self.progression.save_data.installed_init;
+                self.save_data.installed_constructs =
+                    self.progression.save_data.installed_constructs.clone();
+                self.save_data.installed_bootloader =
+                    self.progression.save_data.installed_bootloader.clone();
+                self.save_data.installed_timezone =
+                    self.progression.save_data.installed_timezone.clone();
+                self.save_data.haliade_generations =
+                    self.progression.save_data.haliade_generations.clone();
+                self.save_data.generation_current = self.progression.save_data.generation_current;
+                self.save_data.unlocked_modes = self.progression.save_data.unlocked_modes.clone();
+                self.save_data.unlocked_dells = self.progression.save_data.unlocked_dells.clone();
                 if self.installation.should_return() {
                     self.change_state(GameState::MainMenu);
                 }
             }
             GameState::GameModeSelect => {
                 self.modes.sync_unlocks(&self.save_data.unlocked_modes);
+                self.modes
+                    .set_installed(self.progression.save_data.installations_completed > 0);
                 self.modes.update(dt, &mut self.audio, &self.settings);
-                if self.modes.take_tutorial_selected() {
+                if self.modes.take_defense_selected() {
+                    self.start_game_mode(modes::GameMode::DellDefense);
+                } else if self.modes.take_tutorial_selected() {
                     self.surfers = surfers::DellerSurfers::new_tutorial(self.equipped_dell());
                     self.change_state(GameState::Surfers);
                 } else if self.modes.take_repair_selected() {
                     self.start_game_mode(modes::GameMode::RepairDells);
+                } else if self.modes.take_manage_selected() {
+                    let sd = &self.progression.save_data;
+                    self.installation = installation::InstallationMission::new_manage(
+                        sd.installed_hostname.clone(),
+                        sd.installed_init
+                            .unwrap_or(crate::game::installation::InitSystem::Openrc),
+                        sd.installed_constructs.clone(),
+                        sd.installed_bootloader.clone(),
+                    );
+                    self.pending_manage = true;
+                    self.change_state(GameState::InstallationMission);
                 } else if self.modes.take_install_selected() {
                     self.change_state(GameState::InstallationMission);
                 } else if self.modes.take_surfer_selected() {
@@ -518,6 +580,13 @@ impl Game {
                 self.repair
                     .update(dt, &mut self.progression, &mut self.audio, &self.settings);
                 if self.repair.should_return() {
+                    self.change_state(GameState::GameModeSelect);
+                }
+            }
+            GameState::DellDefense => {
+                self.defense
+                    .update(dt, &mut self.progression, &mut self.audio, &self.settings);
+                if self.defense.should_return() {
                     self.change_state(GameState::GameModeSelect);
                 }
             }
@@ -586,6 +655,10 @@ impl Game {
             modes::GameMode::RepairDells => {
                 self.repair.reset(&self.progression);
                 self.change_state(GameState::RepairDells);
+            }
+            modes::GameMode::DellDefense => {
+                self.defense.reset_run();
+                self.change_state(GameState::DellDefense);
             }
         }
     }
@@ -722,6 +795,7 @@ impl Game {
                 self.repair
                     .draw(&self.assets, &self.ui, &self.progression, model)
             }
+            GameState::DellDefense => self.defense.draw(&self.assets, &self.ui),
             GameState::Exit => {}
         }
 

@@ -1,5 +1,5 @@
 pub use crate::game::garage::{Cosmetic, DellModel, Equipment};
-pub use crate::game::installation::InstallationPhase;
+pub use crate::game::installation::{InitSystem, InstallationPhase, SavedGeneration};
 pub use crate::game::progression::UpgradeCategory;
 use macroquad::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,37 @@ pub struct SaveData {
     // spare parts for the repair bench. starts stocked, bought with bolts
     #[serde(default)]
     pub repair_parts: u32,
+    // the installed HaliadeSYS system, once installation really completed
+    #[serde(default = "default_installed_hostname")]
+    pub installed_hostname: String,
+    #[serde(default)]
+    pub installed_init: Option<InitSystem>,
+    #[serde(default)]
+    pub installed_constructs: Vec<String>,
+    #[serde(default = "default_installed_bootloader")]
+    pub installed_bootloader: String,
+    #[serde(default = "default_installed_timezone")]
+    pub installed_timezone: String,
+    #[serde(default)]
+    pub haliade_generations: Vec<SavedGeneration>,
+    #[serde(default = "default_generation_current")]
+    pub generation_current: usize,
+}
+
+fn default_installed_timezone() -> String {
+    "UTC".to_string()
+}
+
+fn default_generation_current() -> usize {
+    1
+}
+
+fn default_installed_bootloader() -> String {
+    "limine".to_string()
+}
+
+fn default_installed_hostname() -> String {
+    "haliade".to_string()
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -91,6 +122,14 @@ pub struct Statistics {
     pub best_repair_streak: u32,
     #[serde(default)]
     pub total_repair_seconds: f64,
+    #[serde(default)]
+    pub defense_best_wave: u64,
+    #[serde(default)]
+    pub defense_kills: u64,
+    #[serde(default)]
+    pub defense_placed: u64,
+    #[serde(default)]
+    pub defense_upgrades: u64,
 }
 
 // kept only so pre-removal saves still load. the fights are gone, the data stays.
@@ -112,6 +151,7 @@ pub enum GameModeSave {
     ThrowingRange,
     Surfers,
     RepairDells,
+    DellDefense,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -146,6 +186,7 @@ impl Default for SaveData {
                 GameModeSave::ThrowingRange,
                 GameModeSave::Surfers,
                 GameModeSave::RepairDells,
+                GameModeSave::DellDefense,
             ],
             completed_bosses: Vec::new(),
             story_progress: StoryProgress::default(),
@@ -157,6 +198,13 @@ impl Default for SaveData {
             tutorial_seen: false,
             tutorial_completed: false,
             repair_parts: 6,
+            installed_hostname: default_installed_hostname(),
+            installed_init: None,
+            installed_constructs: Vec::new(),
+            installed_bootloader: default_installed_bootloader(),
+            installed_timezone: default_installed_timezone(),
+            haliade_generations: Vec::new(),
+            generation_current: 1,
         }
     }
 }
@@ -182,6 +230,10 @@ impl Default for Statistics {
             repair_streak: 0,
             best_repair_streak: 0,
             total_repair_seconds: 0.0,
+            defense_best_wave: 0,
+            defense_kills: 0,
+            defense_placed: 0,
+            defense_upgrades: 0,
         }
     }
 }
@@ -258,6 +310,33 @@ impl SaveData {
             // legacy saves finished the story before counters existed
             if self.installation_complete && self.installations_completed == 0 {
                 self.installations_completed = 1;
+            }
+        }
+        if self.version < 5 {
+            self.version = 5;
+            if self.installed_hostname.is_empty() {
+                self.installed_hostname = default_installed_hostname();
+            }
+        }
+        if self.version < 7 {
+            self.version = 7;
+            if !self.unlocked_modes.contains(&GameModeSave::DellDefense) {
+                self.unlocked_modes.push(GameModeSave::DellDefense);
+            }
+        }
+        if self.version < 6 {
+            self.version = 6;
+            if self.installed_timezone.is_empty() {
+                self.installed_timezone = default_installed_timezone();
+            }
+            if self.haliade_generations.is_empty() && self.installations_completed > 0 {
+                self.haliade_generations
+                    .push(crate::game::installation::SavedGeneration {
+                        hostname: self.installed_hostname.clone(),
+                        init: self.installed_init.unwrap_or(InitSystem::Openrc),
+                        bootloader: self.installed_bootloader.clone(),
+                    });
+                self.generation_current = 1;
             }
         }
     }
@@ -501,7 +580,8 @@ mod tests {
         let mut save = SaveData::default();
         save.version = 0;
         save.migrate();
-        assert_eq!(save.version, 4);
+        assert_eq!(save.version, 7);
+        assert_eq!(save.installed_hostname, "haliade");
         assert!(save.unlocked_modes.contains(&GameModeSave::RepairDells));
         assert_eq!(save.repair_parts, 6);
         assert!(save.unlocked_modes.contains(&GameModeSave::Surfers));
@@ -513,7 +593,7 @@ mod tests {
         veteran.version = 2;
         veteran.total_throws = 12;
         veteran.migrate();
-        assert_eq!(veteran.version, 4);
+        assert_eq!(veteran.version, 7);
         assert!(veteran.tutorial_seen);
         assert!(!veteran.tutorial_completed);
     }

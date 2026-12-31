@@ -8,6 +8,9 @@ pub struct AudioManager {
     music: HashMap<String, Sound>,
     current_music: Option<String>,
     suspended_music: Option<String>,
+    looping_sound: Option<String>,
+    looping_volume: f32,
+    suspended_loop: Option<(String, f32)>,
     settings: AudioSettings,
     enabled: bool,
     last_played: std::sync::Mutex<HashMap<String, std::time::Instant>>,
@@ -26,6 +29,9 @@ impl AudioManager {
             music,
             current_music: None,
             suspended_music: None,
+            looping_sound: None,
+            looping_volume: 0.0,
+            suspended_loop: None,
             settings: settings.clone(),
             enabled: !settings.mute,
             last_played: std::sync::Mutex::new(HashMap::new()),
@@ -88,6 +94,10 @@ impl AudioManager {
                 include_bytes!("../../assets/audio/sfx/success_chime.wav").to_vec(),
             ),
             (
+                "defense_wave",
+                include_bytes!("../../assets/audio/sfx/defense_wave.ogg").to_vec(),
+            ),
+            (
                 "achievement_unlock",
                 include_bytes!("../../assets/audio/sfx/achievement_unlock.wav").to_vec(),
             ),
@@ -143,17 +153,77 @@ impl AudioManager {
     }
 
     fn claim_cooldown(&self, name: &str) -> bool {
-        // 50ms per sound name: rapid-fire collisions should thud, not machine-gun
+        self.claim_window(name, 50)
+    }
+
+    // like claim_cooldown, but with a caller-chosen minimum gap. long
+    // one-shots (wave stings) use this so a retrigger waits its turn.
+    fn claim_window(&self, name: &str, window_ms: u128) -> bool {
         if let Ok(mut map) = self.last_played.lock() {
             let now = std::time::Instant::now();
             if let Some(last) = map.get(name) {
-                if now.duration_since(*last).as_millis() < 50 {
+                if now.duration_since(*last).as_millis() < window_ms {
                     return false;
                 }
             }
             map.insert(name.to_string(), now);
         }
         true
+    }
+
+    pub fn play_looped(&mut self, name: &str, volume: f32) {
+        if !self.enabled || self.looping_sound.as_deref() == Some(name) {
+            return;
+        }
+        self.stop_looped_inner();
+        if let Some(sound) = self.sounds.get(name) {
+            audio::play_sound(
+                sound,
+                PlaySoundParams {
+                    looped: true,
+                    volume: volume * self.settings.sfx_volume * self.settings.master_volume,
+                },
+            );
+            self.looping_sound = Some(name.to_string());
+            self.looping_volume = volume;
+        }
+    }
+
+    fn stop_looped_inner(&mut self) {
+        if let Some(name) = self.looping_sound.take() {
+            if let Some(sound) = self.sounds.get(&name) {
+                audio::stop_sound(sound);
+            }
+        }
+        self.suspended_loop = None;
+    }
+
+    pub fn stop_looped(&mut self) {
+        self.stop_looped_inner();
+    }
+
+    pub fn stop_sound(&self, name: &str) {
+        if let Some(sound) = self.sounds.get(name) {
+            audio::stop_sound(sound);
+        }
+        if let Ok(mut map) = self.last_played.lock() {
+            map.remove(name);
+        }
+    }
+
+    pub fn play_sound_min_interval(&self, name: &str, volume: f32, min_secs: f32) {
+        if !self.enabled || !self.claim_window(name, (min_secs * 1000.0) as u128) {
+            return;
+        }
+        if let Some(sound) = self.sounds.get(name) {
+            audio::play_sound(
+                sound,
+                PlaySoundParams {
+                    looped: false,
+                    volume: volume * self.settings.sfx_volume * self.settings.master_volume,
+                },
+            );
+        }
     }
 
     pub fn play_sound(&self, name: &str) {
@@ -240,14 +310,25 @@ impl AudioManager {
         self.enabled = !mute;
         self.settings.mute = mute;
         if mute {
+            if let Some(name) = self.looping_sound.take() {
+                if let Some(sound) = self.sounds.get(&name) {
+                    audio::stop_sound(sound);
+                }
+                self.suspended_loop = Some((name, self.looping_volume));
+            }
             if let Some(current) = self.current_music.take() {
                 if let Some(music) = self.music.get(&current) {
                     audio::stop_sound(music);
                 }
                 self.suspended_music = Some(current);
             }
-        } else if let Some(suspended) = self.suspended_music.take() {
-            self.play_music(&suspended);
+        } else {
+            if let Some((name, volume)) = self.suspended_loop.take() {
+                self.play_looped(&name, volume);
+            }
+            if let Some(suspended) = self.suspended_music.take() {
+                self.play_music(&suspended);
+            }
         }
     }
 
@@ -275,6 +356,9 @@ impl AudioManager {
             music: HashMap::new(),
             current_music: None,
             suspended_music: None,
+            looping_sound: None,
+            looping_volume: 0.0,
+            suspended_loop: None,
             settings: AudioSettings {
                 master_volume: 1.0,
                 music_volume: 1.0,

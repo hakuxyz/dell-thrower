@@ -2219,7 +2219,7 @@ impl UiManager {
 
         self.draw_slider_row(
             view,
-            "Throw power",
+            "Master volume",
             &format!("{:.0}%", settings.audio.master_volume * 100.0),
             Rect::new(px + 24.0, py + 244.0, 304.0, 14.0),
             settings.audio.master_volume,

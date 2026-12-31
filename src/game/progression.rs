@@ -37,6 +37,7 @@ pub enum AchievementCategory {
     Secrets,
     Installation,
     Repair,
+    Defense,
     Misc,
 }
 
@@ -330,9 +331,39 @@ impl Achievement {
                 name: "Fully Loaded",
                 description: "Max out all upgrades",
                 category: AchievementCategory::Collection,
-                requirement: 10.0,
+                requirement: 9.0,
                 reward: 10000,
                 icon: "U",
+                hidden: true,
+            },
+            Achievement {
+                id: "defense_wave_1",
+                name: "Hold the Door",
+                description: "Survive the first Dell Defense wave",
+                category: AchievementCategory::Defense,
+                requirement: 1.0,
+                reward: 500,
+                icon: "H",
+                hidden: false,
+            },
+            Achievement {
+                id: "defense_wave_10",
+                name: "Closet Keeper",
+                description: "Survive wave 10 of Dell Defense",
+                category: AchievementCategory::Defense,
+                requirement: 10.0,
+                reward: 3000,
+                icon: "H",
+                hidden: true,
+            },
+            Achievement {
+                id: "defense_kills_500",
+                name: "Scrapyard Shift",
+                description: "Scrap 500 Dells in Dell Defense",
+                category: AchievementCategory::Defense,
+                requirement: 500.0,
+                reward: 4000,
+                icon: "K",
                 hidden: true,
             },
             Achievement {
@@ -448,6 +479,10 @@ pub struct Statistics {
     pub repair_streak: u32,
     pub best_repair_streak: u32,
     pub total_repair_seconds: f64,
+    pub defense_best_wave: u64,
+    pub defense_kills: u64,
+    pub defense_placed: u64,
+    pub defense_upgrades: u64,
     pub bolts_collected: u64,
     pub bolts_spent: u64,
     pub bosses_defeated: u32,
@@ -737,8 +772,15 @@ impl Progression {
             "discard_10" => (sd.statistics.machines_discarded as f32 / ach.requirement).min(1.0),
             "streak_10" => (sd.statistics.best_repair_streak as f32 / ach.requirement).min(1.0),
             "diagnosed_25" => (sd.statistics.faults_diagnosed as f32 / ach.requirement).min(1.0),
+            "defense_wave_1" => (sd.statistics.defense_best_wave as f32).min(1.0),
+            "defense_wave_10" => {
+                (sd.statistics.defense_best_wave as f32 / ach.requirement).min(1.0)
+            }
+            "defense_kills_500" => (sd.statistics.defense_kills as f32 / ach.requirement).min(1.0),
+            // genuine completions only: skipping sets installation_complete
+            // without touching the counter, and must never unlock these
             "not_the_os" | "install_complete" => {
-                if sd.installation_complete {
+                if sd.installations_completed >= 1 {
                     1.0
                 } else {
                     0.0
@@ -839,6 +881,15 @@ impl Progression {
                 self.statistics.faults_diagnosed.to_string(),
             ),
             ("Parts Used", self.statistics.parts_consumed.to_string()),
+            (
+                "Best Defense Wave",
+                self.statistics.defense_best_wave.to_string(),
+            ),
+            ("Defense Kills", self.statistics.defense_kills.to_string()),
+            (
+                "Defenses Placed",
+                self.statistics.defense_placed.to_string(),
+            ),
             (
                 "Damage Dealt",
                 format!("{:.0}", self.statistics.damage_dealt),
@@ -1226,6 +1277,10 @@ impl Default for Statistics {
             repair_streak: 0,
             best_repair_streak: 0,
             total_repair_seconds: 0.0,
+            defense_best_wave: 0,
+            defense_kills: 0,
+            defense_placed: 0,
+            defense_upgrades: 0,
             bolts_collected: 0,
             bolts_spent: 0,
             bosses_defeated: 0,
@@ -1340,7 +1395,7 @@ mod tests {
     fn install_achievements_unlock_on_installation_complete() {
         let mut prog = Progression::new();
         let mut audio = crate::audio::AudioManager::silent_for_tests();
-        prog.save_data.installation_complete = true;
+        prog.save_data.set_installation_complete();
         prog.evaluate_achievement_conditions(&mut audio);
         assert!(prog.achievements.get("not_the_os").unwrap().unlocked);
         assert!(prog.achievements.get("install_complete").unwrap().unlocked);
@@ -1358,6 +1413,31 @@ mod tests {
         prog.save_data.best_distance = 1000.0;
         prog.evaluate_achievement_conditions(&mut audio);
         assert!(prog.achievements.get("distance_100").unwrap().unlocked);
+    }
+
+    #[test]
+    fn completed_installation_unlocks_install_achievements_once() {
+        let mut prog = Progression::new();
+        let mut audio = crate::audio::AudioManager::silent_for_tests();
+        prog.save_data.set_installation_complete();
+        prog.evaluate_achievement_conditions(&mut audio);
+        assert!(prog.achievements.get("install_complete").unwrap().unlocked);
+        assert!(prog.achievements.get("not_the_os").unwrap().unlocked);
+        let queued = prog.pending_unlocks.len();
+        assert_eq!(queued, 2, "both install achievements queue exactly once");
+        // a second evaluation must not queue or re-grant anything
+        prog.evaluate_achievement_conditions(&mut audio);
+        assert_eq!(prog.pending_unlocks.len(), queued);
+    }
+
+    #[test]
+    fn skipped_installation_does_not_unlock_install_achievements() {
+        let mut prog = Progression::new();
+        let mut audio = crate::audio::AudioManager::silent_for_tests();
+        prog.save_data.set_installation_skipped();
+        prog.evaluate_achievement_conditions(&mut audio);
+        assert!(!prog.achievements.get("install_complete").unwrap().unlocked);
+        assert!(!prog.achievements.get("not_the_os").unwrap().unlocked);
     }
 
     #[test]
@@ -1422,6 +1502,6 @@ mod tests {
         let h = prog.achievements_content_height();
         // 11 visible achievements + 6 category headers/gaps, all positive
         assert!(h > 11.0 * 60.0);
-        assert_eq!(prog.statistics_rows().len(), 16);
+        assert_eq!(prog.statistics_rows().len(), 19);
     }
 }

@@ -43,6 +43,23 @@ fn draw_centered(texture: &Texture2D, center: Vec2, dest: Vec2, rotation: f32, t
     );
 }
 
+/// Mood text suffixes to try, best first, duplicates removed.
+fn mood_fallbacks(mood: DellMood) -> Vec<&'static str> {
+    let first = match mood {
+        DellMood::Calm => "calm",
+        DellMood::Panic => "panic",
+        DellMood::Angry => "angry",
+        DellMood::Ko => "ko",
+    };
+    let mut out = vec![first];
+    for s in ["panic", "calm", "ko"] {
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
 impl AssetManager {
     pub async fn new() -> Self {
         let mut textures = HashMap::new();
@@ -316,6 +333,10 @@ impl AssetManager {
             ),
             ("visnux", include_bytes!("../../assets/art/png/visnux.png")),
             (
+                "haliade_wallpaper",
+                include_bytes!("../../assets/art/png/haliade_wallpaper.png"),
+            ),
+            (
                 "visnuxskin",
                 include_bytes!("../../assets/art/png/visnuxskin.png"),
             ),
@@ -574,13 +595,16 @@ impl AssetManager {
             Droplet => "dell_laptop_droplet",
             Latitude | XPS | Precision | Inspiron | HaliadeEdition => "dell_laptop",
         };
-        let suffix = match mood {
-            DellMood::Calm => "calm",
-            DellMood::Panic => "panic",
-            DellMood::Angry => "angry",
-            DellMood::Ko => "ko",
-        };
-        self.draw_art(&format!("{stem}_{suffix}"), center, dest, rotation, tint);
+        // mood fallback chain: a missing mood texture must never make a
+        // sprite invisible (dell_laptop has no "angry" art, for example).
+        for suffix in mood_fallbacks(mood) {
+            let name = format!("{stem}_{suffix}");
+            if self.art.contains_key(&name) {
+                self.draw_art(&name, center, dest, rotation, tint);
+                return;
+            }
+        }
+        self.draw_art(&format!("{stem}_calm"), center, dest, rotation, tint);
     }
 
     // cosmetic overlays drawn on the sprite rects; purely visual, no bonuses sneak in

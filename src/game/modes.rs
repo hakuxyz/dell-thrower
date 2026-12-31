@@ -21,6 +21,7 @@ pub enum GameMode {
     ThrowingRange,
     Surfers,
     RepairDells,
+    DellDefense,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,7 +44,10 @@ pub struct GameModes {
     classic_open: bool,
     category: ModeCategory,
     repair_selected: bool,
+    defense_selected: bool,
     install_selected: bool,
+    manage_selected: bool,
+    installed: bool,
     surfer_selected: bool,
     tutorial_selected: bool,
     surfers_unlocked: bool,
@@ -167,7 +171,10 @@ impl GameModes {
             classic_open: false,
             category: ModeCategory::Root,
             repair_selected: false,
+            defense_selected: false,
             install_selected: false,
+            manage_selected: false,
+            installed: false,
             surfer_selected: false,
             tutorial_selected: false,
             surfers_unlocked: true,
@@ -188,6 +195,7 @@ impl GameModes {
         self.classic_open = false;
         self.category = ModeCategory::Root;
         self.repair_selected = false;
+        self.defense_selected = false;
         self.install_selected = false;
         self.tutorial_selected = false;
         self.surfer_selected = false;
@@ -250,9 +258,25 @@ impl GameModes {
         was
     }
 
+    pub fn take_defense_selected(&mut self) -> bool {
+        let was = self.defense_selected;
+        self.defense_selected = false;
+        was
+    }
+
     pub fn take_repair_selected(&mut self) -> bool {
         let was = self.repair_selected;
         self.repair_selected = false;
+        was
+    }
+
+    pub fn set_installed(&mut self, installed: bool) {
+        self.installed = installed;
+    }
+
+    pub fn take_manage_selected(&mut self) -> bool {
+        let was = self.manage_selected;
+        self.manage_selected = false;
         was
     }
 
@@ -370,7 +394,11 @@ impl GameModes {
                             audio.play_sound("menu_select");
                         }
                         1 => {
-                            self.install_selected = true;
+                            if self.installed {
+                                self.manage_selected = true;
+                            } else {
+                                self.install_selected = true;
+                            }
                             audio.play_sound("menu_select");
                         }
                         _ => audio.play_sound("error_beep"),
@@ -435,8 +463,8 @@ impl GameModes {
                         }
                     }
                     _ => {
-                        self.defense_note_timer = 2.0;
-                        audio.play_sound("error_beep");
+                        self.defense_selected = true;
+                        audio.play_sound("menu_select");
                     }
                 }
             }
@@ -470,6 +498,10 @@ impl GameModes {
                         | (
                             GameMode::RepairDells,
                             crate::save::GameModeSave::RepairDells
+                        )
+                        | (
+                            GameMode::DellDefense,
+                            crate::save::GameModeSave::DellDefense
                         )
                 )
             });
@@ -792,8 +824,20 @@ impl GameModes {
                 let text_col = if hovered { INK } else { PAPER };
                 let (label, icon_name) = match kind {
                     0 => ("REPAIR DELLS", "icon_workshop"),
-                    1 => ("INSTALL HALIADE", "icon_story"),
                     _ => ("NEXT SHIFT", "icon_lock"),
+                    1 => {
+                        if self.installed {
+                            ("MANAGE HALIADE", "icon_story")
+                        } else {
+                            ("INSTALL HALIADE", "icon_story")
+                        }
+                    }
+                    _ => ("NEXT SHIFT", "icon_lock"),
+                };
+                let desc = if kind == 1 && self.installed {
+                    "Boot the installed system again."
+                } else {
+                    desc
                 };
                 if let Some(tex) = assets.art(icon_name) {
                     let d = vec2(36.0 * s, 36.0 * s);
@@ -969,7 +1013,7 @@ impl GameModes {
                     "tower_fan",
                     "Dell Defense",
                     "Server closet",
-                    "The last install USB needs guarding.",
+                    "Hold the USB. Wave after wave.",
                 ),
             ];
             for (i, door) in doors.iter().enumerate() {
@@ -1038,36 +1082,6 @@ impl GameModes {
                         ..Default::default()
                     },
                 );
-                if i == 2 {
-                    // defense is a later expansion: plate it honestly as locked
-                    let chip =
-                        Rect::new(rect.x + 24.0 * s, rect.y + 322.0 * s, 150.0 * s, 36.0 * s);
-                    plate(chip, 8.0 * s, crate::ui::rgb(0x241D45), 3.0 * s);
-                    if let Some(tex) = assets.art("icon_lock") {
-                        let d = vec2(22.0 * s, 22.0 * s);
-                        draw_texture_ex(
-                            tex,
-                            chip.x + 10.0 * s,
-                            chip.center().y - d.y / 2.0,
-                            ui.theme.text_disabled,
-                            DrawTextureParams {
-                                dest_size: Some(d),
-                                ..Default::default()
-                            },
-                        );
-                    }
-                    draw_text_ex(
-                        "COMING LATER",
-                        chip.x + 40.0 * s,
-                        chip.center().y + 6.0 * s,
-                        TextParams {
-                            font: ui.font("condensed-bold"),
-                            font_size: (18.0 * s) as u16,
-                            color: ui.theme.text_disabled,
-                            ..Default::default()
-                        },
-                    );
-                }
                 if i == 1 && self.surfers_unlocked {
                     let chip_v = Self::tutorial_chip_rect(door);
                     let chip = view.rect(chip_v);
@@ -1103,21 +1117,6 @@ impl GameModes {
             }
             self.back_button
                 .draw(&ui.theme, ui.font("condensed-bold"), 20.0 * s);
-            if self.defense_note_timer > 0.0 {
-                let text = "Dell Defense arrives after Surfers";
-                let d = measure_text(text, ui.font("condensed-bold"), (24.0 * s) as u16, 1.0);
-                draw_text_ex(
-                    text,
-                    screen_width() / 2.0 - d.width / 2.0,
-                    600.0 * s,
-                    TextParams {
-                        font: ui.font("condensed-bold"),
-                        font_size: (24.0 * s) as u16,
-                        color: PAPER,
-                        ..Default::default()
-                    },
-                );
-            }
         }
     }
 

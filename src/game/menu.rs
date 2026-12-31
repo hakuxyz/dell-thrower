@@ -556,7 +556,7 @@ impl MainMenu {
                 ..Default::default()
             },
         );
-        let version = "v0.1.0-dev";
+        let version = "v0.2.0-dev";
         let vd = measure_text(version, ui.font("mono"), (12.0 * s) as u16, 1.0);
         draw_text_ex(
             version,

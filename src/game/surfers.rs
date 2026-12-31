@@ -1504,14 +1504,21 @@ impl DellerSurfers {
                 (PLAYER_X + (proj.position.x - self.distance_px)) * s,
                 proj.position.y * s,
             );
-            assets.draw_dell_sprite(
-                self.model,
-                crate::assets::DellMood::Panic,
-                c,
-                vec2(150.0 * s, 127.0 * s),
-                proj.rotation,
-                Color::new(1.0, 1.0, 1.0, 1.0),
-            );
+            if self
+                .equipped_cosmetics
+                .contains(&crate::game::garage::Cosmetic::VisnuxTree)
+            {
+                assets.draw_visnux_skin(c, vec2(150.0 * s, 127.0 * s), proj.rotation);
+            } else {
+                assets.draw_dell_sprite(
+                    self.model,
+                    crate::assets::DellMood::Panic,
+                    c,
+                    vec2(150.0 * s, 127.0 * s),
+                    proj.rotation,
+                    Color::new(1.0, 1.0, 1.0, 1.0),
+                );
+            }
         } else {
             let mood = if self.phase == SurferPhase::Caught || self.phase == SurferPhase::FinalThrow
             {
