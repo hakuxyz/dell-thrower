@@ -1,0 +1,412 @@
+pub use crate::game::boss::BossType;
+pub use crate::game::garage::{Cosmetic, DellModel, Equipment};
+pub use crate::game::installation::InstallationPhase;
+pub use crate::game::progression::UpgradeCategory;
+use macroquad::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+pub trait Saveable {
+    fn save_path() -> PathBuf;
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SaveData {
+    pub version: u32,
+    pub currency: u64,
+    pub lifetime_currency: u64,
+    pub total_throws: u64,
+    pub best_distance: f32,
+    pub best_score: u64,
+    pub highest_combo: u32,
+    pub upgrades: Vec<UpgradeSave>,
+    pub unlocked_dells: Vec<DellModel>,
+    pub equipped_dell: DellModel,
+    pub equipment: Vec<Equipment>,
+    pub equipped_equipment: Vec<Equipment>,
+    pub cosmetics: Vec<Cosmetic>,
+    pub equipped_cosmetics: Vec<Cosmetic>,
+    pub achievements: Vec<AchievementSave>,
+    pub statistics: Statistics,
+    pub unlocked_modes: Vec<GameModeSave>,
+    pub completed_bosses: Vec<BossType>,
+    pub story_progress: StoryProgress,
+    pub installation_complete: bool,
+    pub installation_phase: InstallationPhase,
+    pub settings_version: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct UpgradeSave {
+    pub category: UpgradeCategory,
+    pub level: u32,
+    pub purchased: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct AchievementSave {
+    pub id: String,
+    pub unlocked: bool,
+    pub progress: f32,
+    pub unlocked_at: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct Statistics {
+    pub total_playtime: f64,
+    pub throws_by_type: Vec<(String, u64)>,
+    pub damage_dealt: f64,
+    pub enemies_destroyed: u64,
+    pub bosses_defeated: u32,
+    pub times_died: u32,
+    pub bolts_collected: u64,
+    pub bolts_spent: u64,
+    pub critical_hits: u64,
+    pub perfect_throws: u64,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum GameModeSave {
+    Story,
+    Endless,
+    BossRush,
+    Sandbox,
+    InstallationChallenge,
+    ThrowingRange,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct StoryProgress {
+    pub current_chapter: u32,
+    pub completed_chapters: Vec<u32>,
+    pub current_mission: Option<String>,
+    pub mission_progress: f32,
+}
+
+impl Default for SaveData {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            currency: 0,
+            lifetime_currency: 0,
+            total_throws: 0,
+            best_distance: 0.0,
+            best_score: 0,
+            highest_combo: 0,
+            upgrades: Vec::new(),
+            unlocked_dells: vec![DellModel::Classic],
+            equipped_dell: DellModel::Classic,
+            equipment: Vec::new(),
+            equipped_equipment: Vec::new(),
+            cosmetics: Vec::new(),
+            equipped_cosmetics: Vec::new(),
+            achievements: Vec::new(),
+            statistics: Statistics::default(),
+            unlocked_modes: vec![GameModeSave::Story, GameModeSave::ThrowingRange],
+            completed_bosses: Vec::new(),
+            story_progress: StoryProgress::default(),
+            installation_complete: false,
+            installation_phase: InstallationPhase::NotStarted,
+            settings_version: 1,
+        }
+    }
+}
+
+impl Default for Statistics {
+    fn default() -> Self {
+        Self {
+            total_playtime: 0.0,
+            throws_by_type: Vec::new(),
+            damage_dealt: 0.0,
+            enemies_destroyed: 0,
+            bosses_defeated: 0,
+            times_died: 0,
+            bolts_collected: 0,
+            bolts_spent: 0,
+            critical_hits: 0,
+            perfect_throws: 0,
+        }
+    }
+}
+
+impl Default for StoryProgress {
+    fn default() -> Self {
+        Self {
+            current_chapter: 1,
+            completed_chapters: Vec::new(),
+            current_mission: None,
+            mission_progress: 0.0,
+        }
+    }
+}
+
+impl SaveData {
+    pub async fn load() -> Self {
+        let path = Self::save_path();
+        if path.exists() {
+            if let Ok(data) = std::fs::read_to_string(&path) {
+                if let Ok(mut save) = serde_json::from_str::<SaveData>(&data) {
+                    save.migrate();
+                    return save;
+                }
+            }
+        }
+        Self::default()
+    }
+
+    pub async fn save(&self) {
+        let path = Self::save_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).ok();
+        }
+        if let Ok(data) = serde_json::to_string_pretty(self) {
+            std::fs::write(&path, data).ok();
+        }
+    }
+
+    fn save_path() -> PathBuf {
+        dirs::data_dir()
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join("dell-thrower-2")
+            .join("save.json")
+    }
+
+    fn migrate(&mut self) {
+        if self.version < 1 {
+            self.version = 1;
+        }
+    }
+
+    pub fn has_progress(&self) -> bool {
+        self.lifetime_currency > 0 || self.total_throws > 0 || self.installation_complete
+    }
+
+    pub fn has_gameplay_progress(&self) -> bool {
+        self.story_progress.current_chapter > 1 || !self.completed_bosses.is_empty()
+    }
+
+    pub fn add_currency(&mut self, amount: u64) {
+        self.currency = self.currency.saturating_add(amount);
+        self.lifetime_currency = self.lifetime_currency.saturating_add(amount);
+        self.statistics.bolts_collected = self.statistics.bolts_collected.saturating_add(amount);
+    }
+
+    pub fn spend_currency(&mut self, amount: u64) -> bool {
+        if self.currency >= amount {
+            self.currency -= amount;
+            self.statistics.bolts_spent = self.statistics.bolts_spent.saturating_add(amount);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn record_throw(&mut self, distance: f32, score: u64, combo: u32, throw_type: &str) {
+        self.total_throws += 1;
+        if distance > self.best_distance {
+            self.best_distance = distance;
+        }
+        if score > self.best_score {
+            self.best_score = score;
+        }
+        if combo > self.highest_combo {
+            self.highest_combo = combo;
+        }
+
+        if let Some(entry) = self
+            .statistics
+            .throws_by_type
+            .iter_mut()
+            .find(|(t, _)| t == throw_type)
+        {
+            entry.1 += 1;
+        } else {
+            self.statistics
+                .throws_by_type
+                .push((throw_type.to_string(), 1));
+        }
+    }
+
+    pub fn record_critical(&mut self) {
+        self.statistics.critical_hits += 1;
+    }
+
+    pub fn record_perfect_throw(&mut self) {
+        self.statistics.perfect_throws += 1;
+    }
+
+    pub fn record_damage(&mut self, damage: f64) {
+        self.statistics.damage_dealt += damage;
+    }
+
+    pub fn record_enemy_destroyed(&mut self) {
+        self.statistics.enemies_destroyed += 1;
+    }
+
+    pub fn record_boss_defeated(&mut self, boss: BossType) {
+        self.statistics.bosses_defeated += 1;
+        if !self.completed_bosses.contains(&boss) {
+            self.completed_bosses.push(boss);
+        }
+    }
+
+    pub fn record_death(&mut self) {
+        self.statistics.times_died += 1;
+    }
+
+    pub fn unlock_dell(&mut self, model: DellModel) {
+        if !self.unlocked_dells.contains(&model) {
+            self.unlocked_dells.push(model);
+        }
+    }
+
+    pub fn unlock_equipment(&mut self, equipment: Equipment) {
+        if !self.equipment.contains(&equipment) {
+            self.equipment.push(equipment);
+        }
+    }
+
+    pub fn unlock_cosmetic(&mut self, cosmetic: Cosmetic) {
+        if !self.cosmetics.contains(&cosmetic) {
+            self.cosmetics.push(cosmetic);
+        }
+    }
+
+    pub fn equip_dell(&mut self, model: DellModel) {
+        if self.unlocked_dells.contains(&model) {
+            self.equipped_dell = model;
+        }
+    }
+
+    pub fn equip_equipment(&mut self, equipment: Equipment) {
+        if self.equipment.contains(&equipment) && !self.equipped_equipment.contains(&equipment) {
+            self.equipped_equipment.push(equipment);
+        }
+    }
+
+    pub fn unequip_equipment(&mut self, equipment: Equipment) {
+        self.equipped_equipment.retain(|e| *e != equipment);
+    }
+
+    pub fn equip_cosmetic(&mut self, cosmetic: Cosmetic) {
+        if self.cosmetics.contains(&cosmetic) && !self.equipped_cosmetics.contains(&cosmetic) {
+            self.equipped_cosmetics.push(cosmetic);
+        }
+    }
+
+    pub fn unequip_cosmetic(&mut self, cosmetic: Cosmetic) {
+        self.equipped_cosmetics.retain(|c| *c != cosmetic);
+    }
+
+    pub fn unlock_mode(&mut self, mode: GameModeSave) {
+        if !self.unlocked_modes.contains(&mode) {
+            self.unlocked_modes.push(mode);
+        }
+    }
+
+    pub fn update_achievement_progress(&mut self, id: &str, progress: f32) {
+        if let Some(ach) = self.achievements.iter_mut().find(|a| a.id == id) {
+            ach.progress = progress.clamp(0.0, 1.0);
+            if ach.progress >= 1.0 && !ach.unlocked {
+                ach.unlocked = true;
+                ach.unlocked_at = Some(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_secs(),
+                );
+            }
+        }
+    }
+
+    pub fn unlock_achievement(&mut self, id: &str) {
+        if let Some(ach) = self.achievements.iter_mut().find(|a| a.id == id) {
+            ach.unlocked = true;
+            ach.progress = 1.0;
+            ach.unlocked_at = Some(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_secs(),
+            );
+        }
+    }
+
+    pub fn is_achievement_unlocked(&self, id: &str) -> bool {
+        self.achievements.iter().any(|a| a.id == id && a.unlocked)
+    }
+
+    pub fn set_installation_complete(&mut self) {
+        self.installation_complete = true;
+        self.installation_phase = InstallationPhase::Complete;
+        self.unlock_mode(GameModeSave::InstallationChallenge);
+        self.unlock_mode(GameModeSave::BossRush);
+        self.unlock_dell(DellModel::HaliadeEdition);
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn save_roundtrips_through_json() {
+        let mut save = SaveData::default();
+        save.add_currency(250);
+        save.record_throw(12.5, 300, 2, "standard");
+        save.unlock_dell(DellModel::XPS);
+        save.equip_dell(DellModel::XPS);
+
+        let json = serde_json::to_string(&save).unwrap();
+        let loaded: SaveData = serde_json::from_str(&json).unwrap();
+
+        assert_eq!(loaded.currency, 250);
+        assert_eq!(loaded.lifetime_currency, 250);
+        assert_eq!(loaded.total_throws, 1);
+        assert_eq!(loaded.best_distance, 12.5);
+        assert_eq!(loaded.best_score, 300);
+        assert_eq!(loaded.equipped_dell, DellModel::XPS);
+        assert!(loaded.unlocked_dells.contains(&DellModel::XPS));
+    }
+
+    #[test]
+    fn currency_spend_and_stats() {
+        let mut save = SaveData::default();
+        assert!(!save.spend_currency(1));
+        save.add_currency(100);
+        assert!(save.spend_currency(40));
+        assert_eq!(save.currency, 60);
+        assert_eq!(save.statistics.bolts_spent, 40);
+
+        save.record_damage(25.0);
+        save.record_critical();
+        save.record_perfect_throw();
+        assert_eq!(save.statistics.damage_dealt, 25.0);
+        assert_eq!(save.statistics.critical_hits, 1);
+        assert_eq!(save.statistics.perfect_throws, 1);
+    }
+
+    #[test]
+    fn migrate_bumps_old_version() {
+        let mut save = SaveData::default();
+        save.version = 0;
+        save.migrate();
+        assert_eq!(save.version, 1);
+    }
+
+    #[test]
+    fn installation_complete_unlocks_rewards() {
+        let mut save = SaveData::default();
+        save.set_installation_complete();
+        assert!(save.installation_complete);
+        assert!(save.unlocked_modes.contains(&GameModeSave::BossRush));
+        assert!(save
+            .unlocked_modes
+            .contains(&GameModeSave::InstallationChallenge));
+        assert!(save.unlocked_dells.contains(&DellModel::HaliadeEdition));
+    }
+}
