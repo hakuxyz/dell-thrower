@@ -19,10 +19,7 @@ target/
 .DS_Store
 Thumbs.db
 
-# Agent/Orchestration files (MANDATORY EXCLUSION)
-.agent/
-.opencode/
-AGENTS.md
+
 *.md~
 
 # Local development
