@@ -2309,15 +2309,12 @@ impl UiManager {
         let sections = [
             Section {
                 title: "CREATED BY",
-                body: vec![
-                    "hakuu",
-                    "Made with love, caffeine and questionable decisions.",
-                ],
+                body: vec!["hakuu", "Made with love, caffeine and not with a DELL."],
             },
             Section {
                 title: "SPECIAL THANKS",
                 body: vec![
-                    "Gretagen — HaliadeSYS",
+                    "Gretagen",
                     "For the distro, inspiration and excessive Dell trauma.",
                     "The HaliadeSYS contributors",
                     "The chmod +x larp community",
@@ -2328,29 +2325,22 @@ impl UiManager {
                 body: vec!["Rust", "Macroquad", "A questionable amount of debugging"],
             },
             Section {
-                title: "INSPIRED BY",
-                body: vec![
-                    "Real hardware failures.",
-                    "Unnecessary repair shifts.",
-                    "Dells that should have stayed in the box.",
-                ],
-            },
-            Section {
                 title: "A SPECIAL MESSAGE",
                 body: vec![
                     "If it works, don't touch it.",
-                    "If it doesn't, throw it.",
+                    "If it doesn't, throw it. (especially if it's a dell)",
                     "No Dells were intentionally treated well.",
                     "Some were not so lucky.",
+                    "(Love y'all <3)",
                 ],
             },
         ];
 
         // compact vertical rhythm scaled to height so every line fits above the hint
-        let fit = ((screen_height() - 96.0) / 620.0).clamp(0.62, 1.0);
+        let fit = ((screen_height() - 120.0) / 700.0).clamp(0.55, 1.0);
         let header_lines = ["DELL THROWER 2", "THE DELLENING"];
         let header_h = 84.0 * fit;
-        let header_top = ((screen_height() - 620.0 * fit) / 2.0 - 14.0 * fit).max(10.0);
+        let header_top = ((screen_height() - 700.0 * fit) / 2.0 - 8.0 * fit).max(8.0);
 
         for (i, line) in header_lines.iter().enumerate() {
             let size = if i == 0 { 44 } else { 30 };
@@ -2429,7 +2419,6 @@ impl UiManager {
             },
         );
 
-        // visnux tree in the background — subtle, near the "buildings" (bottom area)
         if let Some(tex) = assets.art("visnux") {
             let ew = 220.0;
             let eh = ew * (tex.height() as f32 / tex.width() as f32);
@@ -2437,7 +2426,7 @@ impl UiManager {
                 tex,
                 center.x - ew / 2.0,
                 screen_height() - eh - 24.0,
-                Color::new(1.0, 1.0, 1.0, 0.10),
+                Color::new(1.0, 1.0, 1.0, 0.07),
                 DrawTextureParams {
                     dest_size: Some(vec2(ew, eh)),
                     ..Default::default()

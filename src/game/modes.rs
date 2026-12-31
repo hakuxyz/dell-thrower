@@ -20,6 +20,14 @@ pub enum GameMode {
     InstallationChallenge,
     ThrowingRange,
     Surfers,
+    RepairDells,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ModeCategory {
+    Root,
+    Standard,
+    Haliade,
 }
 
 pub struct GameModes {
@@ -33,6 +41,9 @@ pub struct GameModes {
     throwing_range_shots: u32,
     range_was_charging: bool,
     classic_open: bool,
+    category: ModeCategory,
+    repair_selected: bool,
+    install_selected: bool,
     surfer_selected: bool,
     tutorial_selected: bool,
     surfers_unlocked: bool,
@@ -154,6 +165,9 @@ impl GameModes {
             throwing_range_shots: 0,
             range_was_charging: false,
             classic_open: false,
+            category: ModeCategory::Root,
+            repair_selected: false,
+            install_selected: false,
             surfer_selected: false,
             tutorial_selected: false,
             surfers_unlocked: true,
@@ -172,6 +186,10 @@ impl GameModes {
         self.return_to_menu = false;
         self.range_was_charging = false;
         self.classic_open = false;
+        self.category = ModeCategory::Root;
+        self.repair_selected = false;
+        self.install_selected = false;
+        self.tutorial_selected = false;
         self.surfer_selected = false;
         self.defense_note_timer = 0.0;
     }
@@ -183,6 +201,30 @@ impl GameModes {
             Rect::new(xs[1], 180.0, 368.0, 380.0),
             Rect::new(xs[2], 180.0, 368.0, 380.0),
         ]
+    }
+
+    fn category_rects(view: &crate::ui::View) -> [Rect; 2] {
+        let pw = ((view.w - 168.0) / 2.0).max(280.0);
+        [
+            Rect::new(56.0, 180.0, pw, 380.0),
+            Rect::new(56.0 + pw + 56.0, 180.0, pw, 380.0),
+        ]
+    }
+
+    fn haliade_rows(view: &crate::ui::View) -> Vec<(u8, Rect, &'static str)> {
+        let compact = view.h < 660.0;
+        let y0 = if compact { 120.0 } else { 150.0 };
+        let step = if compact { 56.0 } else { 74.0 };
+        let h = if compact { 48.0 } else { 62.0 };
+        let defs: [(u8, &str); 3] = [
+            (0, "Diagnose, repair, and throw away. Endlessly."),
+            (1, "The story. From BIOS to desktop."),
+            (2, "More shifts opening later."),
+        ];
+        defs.iter()
+            .enumerate()
+            .map(|(i, (k, d))| (*k, Rect::new(56.0, y0 + i as f32 * step, 640.0, h), *d))
+            .collect()
     }
 
     fn variant_rows(view: &crate::ui::View) -> Vec<(GameMode, Rect, &'static str)> {
@@ -205,6 +247,18 @@ impl GameModes {
     pub fn take_surfer_selected(&mut self) -> bool {
         let was = self.surfer_selected;
         self.surfer_selected = false;
+        was
+    }
+
+    pub fn take_repair_selected(&mut self) -> bool {
+        let was = self.repair_selected;
+        self.repair_selected = false;
+        was
+    }
+
+    pub fn take_install_selected(&mut self) -> bool {
+        let was = self.install_selected;
+        self.install_selected = false;
         was
     }
 
@@ -284,8 +338,49 @@ impl GameModes {
         if settings.controls.menu_key.pressed() {
             if self.classic_open {
                 self.classic_open = false;
+            } else if self.category != ModeCategory::Root {
+                self.category = ModeCategory::Root;
+                audio.play_sound("menu_navigate");
             } else {
                 self.return_to_menu = true;
+            }
+            return;
+        }
+
+        if self.category == ModeCategory::Root {
+            for (i, r) in Self::category_rects(&view).iter().enumerate() {
+                if r.contains(mouse) && is_mouse_button_released(MouseButton::Left) {
+                    self.category = if i == 0 {
+                        ModeCategory::Standard
+                    } else {
+                        ModeCategory::Haliade
+                    };
+                    audio.play_sound("menu_select");
+                }
+            }
+            return;
+        }
+
+        if self.category == ModeCategory::Haliade {
+            for (kind, row, _desc) in Self::haliade_rows(&view) {
+                if row.contains(mouse) && is_mouse_button_released(MouseButton::Left) {
+                    match kind {
+                        0 => {
+                            self.repair_selected = true;
+                            audio.play_sound("menu_select");
+                        }
+                        1 => {
+                            self.install_selected = true;
+                            audio.play_sound("menu_select");
+                        }
+                        _ => audio.play_sound("error_beep"),
+                    }
+                }
+            }
+            self.back_button.rect = view.rect(Rect::new(56.0, view.h - 84.0, 180.0, 52.0));
+            if self.back_button.update(dt, screen_mouse) {
+                self.category = ModeCategory::Root;
+                audio.play_sound("menu_navigate");
             }
             return;
         }
@@ -347,6 +442,11 @@ impl GameModes {
             }
             let _ = mouse;
         }
+        self.back_button.rect = view.rect(Rect::new(56.0, view.h - 84.0, 180.0, 52.0));
+        if self.back_button.update(dt, screen_mouse) {
+            self.category = ModeCategory::Root;
+            audio.play_sound("menu_navigate");
+        }
     }
 
     pub fn sync_unlocks(&mut self, unlocked: &[crate::save::GameModeSave]) {
@@ -367,6 +467,10 @@ impl GameModes {
                             crate::save::GameModeSave::ThrowingRange
                         )
                         | (GameMode::Surfers, crate::save::GameModeSave::Surfers)
+                        | (
+                            GameMode::RepairDells,
+                            crate::save::GameModeSave::RepairDells
+                        )
                 )
             });
         }
@@ -549,6 +653,8 @@ impl GameModes {
 
         let title = if self.classic_open {
             "CLASSIC THROWER"
+        } else if self.category == ModeCategory::Haliade {
+            "HALIADE"
         } else {
             "PLAY"
         };
@@ -564,7 +670,206 @@ impl GameModes {
             },
         );
 
-        if self.classic_open {
+        if self.category == ModeCategory::Root {
+            for (i, vr) in Self::category_rects(&view).iter().enumerate() {
+                let rect = view.rect(*vr);
+                let hovered = vr.contains(mouse);
+                let is_haliade = i == 1;
+                let fill = if hovered {
+                    SILVER
+                } else if is_haliade {
+                    crate::ui::rgb(0x0A1F12)
+                } else {
+                    INK
+                };
+                plate(rect, 16.0 * s, fill, 3.0 * s);
+                let text_col = if hovered { INK } else { PAPER };
+                let sub_col = if hovered {
+                    INK
+                } else if is_haliade {
+                    ui.theme.success
+                } else {
+                    ui.theme.primary
+                };
+                let title = if is_haliade { "HALIADE" } else { "STANDARD" };
+                let sub = if is_haliade {
+                    "haliade.sys // shifts available"
+                } else {
+                    "Throwing and surfing. The classics."
+                };
+                draw_text_ex(
+                    title,
+                    rect.x + 28.0 * s,
+                    rect.y + 58.0 * s,
+                    TextParams {
+                        font: ui.font("condensed-bold"),
+                        font_size: (44.0 * s) as u16,
+                        color: text_col,
+                        ..Default::default()
+                    },
+                );
+                draw_text_ex(
+                    sub,
+                    rect.x + 28.0 * s,
+                    rect.y + 92.0 * s,
+                    TextParams {
+                        font: ui.font("mono"),
+                        font_size: (16.0 * s) as u16,
+                        color: sub_col,
+                        ..Default::default()
+                    },
+                );
+                let items: [(&str, &str); 2] = if is_haliade {
+                    [
+                        ("Repair Dells", "Endless repairs. Some get thrown."),
+                        ("Install Haliade", "The story, from BIOS to desktop."),
+                    ]
+                } else {
+                    [
+                        ("Classic Thrower", "Story, Endless, Range, Sandbox"),
+                        ("Deller Surfers", "Outrun the Thrower."),
+                    ]
+                };
+                for (j, (label, desc)) in items.iter().enumerate() {
+                    let row = Rect::new(
+                        rect.x + 20.0 * s,
+                        rect.y + (130.0 + j as f32 * 96.0) * s,
+                        rect.w - 40.0 * s,
+                        80.0 * s,
+                    );
+                    plate(
+                        row,
+                        10.0 * s,
+                        if hovered {
+                            PAPER
+                        } else {
+                            crate::ui::rgb(0x241D45)
+                        },
+                        2.0 * s,
+                    );
+                    let rc = if hovered { INK } else { PAPER };
+                    draw_text_ex(
+                        label,
+                        row.x + 18.0 * s,
+                        row.y + 34.0 * s,
+                        TextParams {
+                            font: ui.font("condensed-bold"),
+                            font_size: (26.0 * s) as u16,
+                            color: rc,
+                            ..Default::default()
+                        },
+                    );
+                    draw_text_ex(
+                        desc,
+                        row.x + 18.0 * s,
+                        row.bottom() - 12.0 * s,
+                        TextParams {
+                            font: ui.font("regular"),
+                            font_size: (16.0 * s) as u16,
+                            color: if hovered {
+                                INK
+                            } else {
+                                ui.theme.text_secondary
+                            },
+                            ..Default::default()
+                        },
+                    );
+                }
+                if is_haliade {
+                    let foot = "POST check: caffeine nominal";
+                    let fd = measure_text(foot, ui.font("mono"), (13.0 * s) as u16, 1.0);
+                    draw_text_ex(
+                        foot,
+                        rect.right() - 20.0 * s - fd.width,
+                        rect.bottom() - 16.0 * s,
+                        TextParams {
+                            font: ui.font("mono"),
+                            font_size: (13.0 * s) as u16,
+                            color: if hovered { INK } else { ui.theme.text_disabled },
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+        } else if self.category == ModeCategory::Haliade {
+            for (kind, row, desc) in Self::haliade_rows(&view) {
+                let rect = view.rect(row);
+                let locked = kind == 2;
+                let hovered = !locked && row.contains(mouse);
+                let fill = if locked {
+                    crate::ui::rgb(0x241D45)
+                } else if hovered {
+                    SILVER
+                } else {
+                    INK
+                };
+                plate(rect, 12.0 * s, fill, 3.0 * s);
+                let text_col = if hovered { INK } else { PAPER };
+                let (label, icon_name) = match kind {
+                    0 => ("REPAIR DELLS", "icon_workshop"),
+                    1 => ("INSTALL HALIADE", "icon_story"),
+                    _ => ("NEXT SHIFT", "icon_lock"),
+                };
+                if let Some(tex) = assets.art(icon_name) {
+                    let d = vec2(36.0 * s, 36.0 * s);
+                    draw_texture_ex(
+                        tex,
+                        rect.x + 18.0 * s,
+                        rect.center().y - d.y / 2.0,
+                        if locked {
+                            ui.theme.text_disabled
+                        } else {
+                            ui.theme.success
+                        },
+                        DrawTextureParams {
+                            dest_size: Some(d),
+                            ..Default::default()
+                        },
+                    );
+                }
+                draw_text_ex(
+                    label,
+                    rect.x + 68.0 * s,
+                    rect.y + 30.0 * s,
+                    TextParams {
+                        font: ui.font("condensed-bold"),
+                        font_size: (26.0 * s) as u16,
+                        color: text_col,
+                        ..Default::default()
+                    },
+                );
+                draw_text_ex(
+                    desc,
+                    rect.x + 68.0 * s,
+                    rect.bottom() - 10.0 * s,
+                    TextParams {
+                        font: ui.font("regular"),
+                        font_size: (16.0 * s) as u16,
+                        color: if hovered {
+                            INK
+                        } else {
+                            ui.theme.text_secondary
+                        },
+                        ..Default::default()
+                    },
+                );
+                if locked {
+                    draw_text_ex(
+                        "COMING LATER",
+                        rect.right() - 190.0 * s,
+                        rect.center().y + 6.0 * s,
+                        TextParams {
+                            font: ui.font("condensed-bold"),
+                            font_size: (18.0 * s) as u16,
+                            color: ui.theme.text_disabled,
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
+            self.back_button
+                .draw(&ui.theme, ui.font("condensed-bold"), 20.0 * s);
+        } else if self.classic_open {
             for (mode, row, desc) in Self::variant_rows(&view) {
                 let Some(btn) = self.mode_buttons.iter().find(|b| b.mode == mode) else {
                     continue;
@@ -811,6 +1116,8 @@ impl GameModes {
                     );
                 }
             }
+            self.back_button
+                .draw(&ui.theme, ui.font("condensed-bold"), 20.0 * s);
             if self.defense_note_timer > 0.0 {
                 let text = "Dell Defense arrives after Surfers";
                 let d = measure_text(text, ui.font("condensed-bold"), (24.0 * s) as u16, 1.0);

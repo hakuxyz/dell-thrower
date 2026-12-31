@@ -316,6 +316,10 @@ impl AssetManager {
             ),
             ("visnux", include_bytes!("../../assets/art/png/visnux.png")),
             (
+                "visnuxskin",
+                include_bytes!("../../assets/art/png/visnuxskin.png"),
+            ),
+            (
                 "icon_story",
                 include_bytes!("../../assets/art/png/icon_story.png"),
             ),
@@ -664,6 +668,22 @@ impl AssetManager {
                 GoldenLogo => {
                     draw_circle(rect.center().x, rect.center().y, dest.x * 0.07, SODIUM);
                     draw_circle_lines(rect.center().x, rect.center().y, dest.x * 0.07, 2.0, INK);
+                }
+                VisnuxTree => {
+                    if let Some(tex) = self.art.get("visnuxskin") {
+                        let w = dest.x * 1.12;
+                        let h = dest.y * 1.12;
+                        draw_texture_ex(
+                            tex,
+                            center.x - w / 2.0,
+                            center.y - h / 2.0,
+                            Color::new(1.0, 1.0, 1.0, 1.0),
+                            DrawTextureParams {
+                                dest_size: Some(vec2(w, h)),
+                                ..Default::default()
+                            },
+                        );
+                    }
                 }
                 GlitchEffect => {
                     crate::ui::plate_colored(

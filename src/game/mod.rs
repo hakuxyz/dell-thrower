@@ -3,6 +3,7 @@ pub mod installation;
 pub mod menu;
 pub mod modes;
 pub mod progression;
+pub mod repair;
 pub mod surfers;
 pub mod throwing;
 
@@ -28,6 +29,7 @@ pub enum GameState {
     Sandbox,
     ThrowingRange,
     Surfers,
+    RepairDells,
     Exit,
 }
 
@@ -46,6 +48,7 @@ pub struct Game {
     installation: installation::InstallationMission,
     modes: modes::GameModes,
     surfers: surfers::DellerSurfers,
+    repair: repair::RepairDells,
     transition: Transition,
     show_continue: bool,
     achievement_unlock_queue: std::collections::VecDeque<crate::game::progression::Achievement>,
@@ -99,6 +102,7 @@ impl Game {
             installation: installation::InstallationMission::new(),
             modes: modes::GameModes::new(),
             surfers: surfers::DellerSurfers::new(equipped_dell),
+            repair: repair::RepairDells::new(),
             transition: Transition::new(),
             show_continue,
             achievement_unlock_queue: std::collections::VecDeque::new(),
@@ -126,6 +130,14 @@ impl Game {
             p.best_distance = game.save_data.best_distance;
             p.best_score = game.save_data.best_score;
             p.highest_combo = game.save_data.highest_combo;
+            p.visnux_coins = s.visnux_coins;
+            p.machines_repaired = s.machines_repaired;
+            p.machines_discarded = s.machines_discarded;
+            p.faults_diagnosed = s.faults_diagnosed;
+            p.parts_consumed = s.parts_consumed;
+            p.repair_streak = s.repair_streak;
+            p.best_repair_streak = s.best_repair_streak;
+            p.total_repair_seconds = s.total_repair_seconds;
             p.critical_hits = s.critical_hits;
             p.perfect_throws = s.perfect_throws;
             p.bolts_collected = s.bolts_collected;
@@ -215,6 +227,14 @@ impl Game {
         s.statistics.bolts_spent = p.bolts_spent;
         s.statistics.critical_hits = p.critical_hits;
         s.statistics.perfect_throws = p.perfect_throws;
+        s.statistics.visnux_coins = p.visnux_coins;
+        s.statistics.machines_repaired = p.machines_repaired;
+        s.statistics.machines_discarded = p.machines_discarded;
+        s.statistics.faults_diagnosed = p.faults_diagnosed;
+        s.statistics.parts_consumed = p.parts_consumed;
+        s.statistics.repair_streak = p.repair_streak;
+        s.statistics.best_repair_streak = p.best_repair_streak;
+        s.statistics.total_repair_seconds = p.total_repair_seconds;
         self.save_data = s;
     }
 
@@ -289,6 +309,10 @@ impl Game {
             }
             GameState::Gameplay => self.audio.play_music("gameplay"),
             GameState::Surfers => self.audio.play_music("gameplay"),
+            GameState::RepairDells => {
+                self.repair.reset(&self.progression);
+                self.audio.play_music("gameplay");
+            }
             _ => {}
         }
     }
@@ -434,6 +458,10 @@ impl Game {
                 if self.modes.take_tutorial_selected() {
                     self.surfers = surfers::DellerSurfers::new_tutorial(self.equipped_dell());
                     self.change_state(GameState::Surfers);
+                } else if self.modes.take_repair_selected() {
+                    self.start_game_mode(modes::GameMode::RepairDells);
+                } else if self.modes.take_install_selected() {
+                    self.change_state(GameState::InstallationMission);
                 } else if self.modes.take_surfer_selected() {
                     self.start_game_mode(modes::GameMode::Surfers);
                 } else if let Some(mode) = self.modes.get_selected_mode() {
@@ -483,6 +511,13 @@ impl Game {
                     self.throwing.clear_return_request();
                     self.change_state(GameState::GameModeSelect);
                 } else if self.modes.should_return_from_range() {
+                    self.change_state(GameState::GameModeSelect);
+                }
+            }
+            GameState::RepairDells => {
+                self.repair
+                    .update(dt, &mut self.progression, &mut self.audio, &self.settings);
+                if self.repair.should_return() {
                     self.change_state(GameState::GameModeSelect);
                 }
             }
@@ -547,6 +582,10 @@ impl Game {
             modes::GameMode::Surfers => {
                 self.surfers.reset(self.equipped_dell());
                 self.change_state(GameState::Surfers);
+            }
+            modes::GameMode::RepairDells => {
+                self.repair.reset(&self.progression);
+                self.change_state(GameState::RepairDells);
             }
         }
     }
@@ -677,6 +716,11 @@ impl Game {
             GameState::Surfers => {
                 self.surfers
                     .draw(&self.assets, &self.ui, &self.settings, &self.progression)
+            }
+            GameState::RepairDells => {
+                let model = self.equipped_dell();
+                self.repair
+                    .draw(&self.assets, &self.ui, &self.progression, model)
             }
             GameState::Exit => {}
         }

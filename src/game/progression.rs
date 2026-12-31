@@ -36,6 +36,7 @@ pub enum AchievementCategory {
     Collection,
     Secrets,
     Installation,
+    Repair,
     Misc,
 }
 
@@ -335,6 +336,66 @@ impl Achievement {
                 hidden: true,
             },
             Achievement {
+                id: "first_repair",
+                name: "Back in Business",
+                description: "Repair your first Dell",
+                category: AchievementCategory::Repair,
+                requirement: 1.0,
+                reward: 500,
+                icon: "R",
+                hidden: false,
+            },
+            Achievement {
+                id: "repairs_50",
+                name: "Shift Veteran",
+                description: "Repair 50 Dells",
+                category: AchievementCategory::Repair,
+                requirement: 50.0,
+                reward: 5000,
+                icon: "R",
+                hidden: true,
+            },
+            Achievement {
+                id: "discard_10",
+                name: "Beyond Economical Repair",
+                description: "Throw away 10 irreparable Dells",
+                category: AchievementCategory::Repair,
+                requirement: 10.0,
+                reward: 3000,
+                icon: "T",
+                hidden: true,
+            },
+            Achievement {
+                id: "streak_10",
+                name: "Unstoppable Technician",
+                description: "Repair 10 Dells in a row",
+                category: AchievementCategory::Repair,
+                requirement: 10.0,
+                reward: 4000,
+                icon: "S",
+                hidden: true,
+            },
+            Achievement {
+                id: "diagnosed_25",
+                name: "Diagnostics Enjoyer",
+                description: "Correctly diagnose 25 faults",
+                category: AchievementCategory::Repair,
+                requirement: 25.0,
+                reward: 2000,
+                icon: "D",
+                hidden: false,
+            },
+            Achievement {
+                id: "visnux_tree",
+                name: "Tree",
+                description: "ITS NOT ARCH WITH A DIFFERENT OS-RELEASE!!1!11!!1!1!1!1",
+                category: AchievementCategory::Secrets,
+                requirement: 1.0,
+                reward: 2500,
+                icon: "T",
+                hidden: true,
+            },
+            Achievement {
                 id: "secret_dell",
                 name: "???",
                 description: "Discover the secret Dell",
@@ -379,6 +440,14 @@ pub struct Statistics {
     pub highest_combo: u32,
     pub critical_hits: u64,
     pub perfect_throws: u64,
+    pub visnux_coins: u64,
+    pub machines_repaired: u64,
+    pub machines_discarded: u64,
+    pub faults_diagnosed: u64,
+    pub parts_consumed: u64,
+    pub repair_streak: u32,
+    pub best_repair_streak: u32,
+    pub total_repair_seconds: f64,
     pub bolts_collected: u64,
     pub bolts_spent: u64,
     pub bosses_defeated: u32,
@@ -599,6 +668,16 @@ impl Progression {
                 );
                 if let Some(def) = self.achievement_list.iter().find(|a| a.id == id).cloned() {
                     self.add_currency(def.reward);
+                    if id == "visnux_tree"
+                        && !self
+                            .save_data
+                            .cosmetics
+                            .contains(&crate::game::garage::Cosmetic::VisnuxTree)
+                    {
+                        self.save_data
+                            .cosmetics
+                            .push(crate::game::garage::Cosmetic::VisnuxTree);
+                    }
                     audio.play_sound("achievement_unlock");
                     // the UI shows a Steam-style notification for this unlock
                     self.pending_unlocks.push_back(def);
@@ -610,6 +689,22 @@ impl Progression {
     // single entry point: recompute every achievement condition from live
     // progression data and unlock anything that just reached its requirement
     pub fn evaluate_achievement_conditions(&mut self, audio: &mut AudioManager) {
+        // the tree skin is the reward for the tree coin. old saves that already
+        // hold the coin achievement get the skin granted here, exactly once.
+        if self
+            .achievements
+            .get("visnux_tree")
+            .map(|a| a.unlocked)
+            .unwrap_or(false)
+            && !self
+                .save_data
+                .cosmetics
+                .contains(&crate::game::garage::Cosmetic::VisnuxTree)
+        {
+            self.save_data
+                .cosmetics
+                .push(crate::game::garage::Cosmetic::VisnuxTree);
+        }
         let list: Vec<(&'static str, f32)> = self
             .achievement_list
             .iter()
@@ -636,6 +731,12 @@ impl Progression {
             "combo_50" => (sd.highest_combo as f32 / ach.requirement).min(1.0),
             "critical_10" => (sd.statistics.critical_hits as f32 / ach.requirement).min(1.0),
             "perfect_5" => (sd.statistics.perfect_throws as f32 / ach.requirement).min(1.0),
+            "visnux_tree" => (sd.statistics.visnux_coins as f32 / ach.requirement).min(1.0),
+            "first_repair" => (sd.statistics.machines_repaired as f32).min(1.0),
+            "repairs_50" => (sd.statistics.machines_repaired as f32 / ach.requirement).min(1.0),
+            "discard_10" => (sd.statistics.machines_discarded as f32 / ach.requirement).min(1.0),
+            "streak_10" => (sd.statistics.best_repair_streak as f32 / ach.requirement).min(1.0),
+            "diagnosed_25" => (sd.statistics.faults_diagnosed as f32 / ach.requirement).min(1.0),
             "not_the_os" | "install_complete" => {
                 if sd.installation_complete {
                     1.0
@@ -721,6 +822,23 @@ impl Progression {
                 "Enemies Destroyed",
                 self.statistics.enemies_destroyed.to_string(),
             ),
+            (
+                "Dells Repaired",
+                self.statistics.machines_repaired.to_string(),
+            ),
+            (
+                "Dells Discarded",
+                self.statistics.machines_discarded.to_string(),
+            ),
+            (
+                "Best Repair Streak",
+                self.statistics.best_repair_streak.to_string(),
+            ),
+            (
+                "Faults Diagnosed",
+                self.statistics.faults_diagnosed.to_string(),
+            ),
+            ("Parts Used", self.statistics.parts_consumed.to_string()),
             (
                 "Damage Dealt",
                 format!("{:.0}", self.statistics.damage_dealt),
@@ -1100,6 +1218,14 @@ impl Default for Statistics {
             highest_combo: 0,
             critical_hits: 0,
             perfect_throws: 0,
+            visnux_coins: 0,
+            machines_repaired: 0,
+            machines_discarded: 0,
+            faults_diagnosed: 0,
+            parts_consumed: 0,
+            repair_streak: 0,
+            best_repair_streak: 0,
+            total_repair_seconds: 0.0,
             bolts_collected: 0,
             bolts_spent: 0,
             bosses_defeated: 0,
@@ -1235,6 +1361,29 @@ mod tests {
     }
 
     #[test]
+    fn visnux_coin_unlocks_tree_and_grants_skin() {
+        let mut prog = Progression::new();
+        let mut audio = crate::audio::AudioManager::silent_for_tests();
+        prog.save_data.statistics.visnux_coins = 1;
+        prog.evaluate_achievement_conditions(&mut audio);
+        assert!(prog.achievements.get("visnux_tree").unwrap().unlocked);
+        assert!(prog
+            .save_data
+            .cosmetics
+            .contains(&crate::game::garage::Cosmetic::VisnuxTree));
+        // no duplicates on later evaluations
+        prog.evaluate_achievement_conditions(&mut audio);
+        assert_eq!(
+            prog.save_data
+                .cosmetics
+                .iter()
+                .filter(|c| **c == crate::game::garage::Cosmetic::VisnuxTree)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
     fn collect_all_dells_unlocks_when_all_models_owned() {
         let mut prog = Progression::new();
         let mut audio = crate::audio::AudioManager::silent_for_tests();
@@ -1273,6 +1422,6 @@ mod tests {
         let h = prog.achievements_content_height();
         // 11 visible achievements + 6 category headers/gaps, all positive
         assert!(h > 11.0 * 60.0);
-        assert_eq!(prog.statistics_rows().len(), 11);
+        assert_eq!(prog.statistics_rows().len(), 16);
     }
 }

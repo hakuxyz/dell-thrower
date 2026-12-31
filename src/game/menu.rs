@@ -83,7 +83,7 @@ impl MainMenu {
     }
 
     // (rows, compact) in virtual 1280x720 units
-    fn row_rects(view: &View) -> ([Rect; 5], bool) {
+    fn row_rects(view: &View) -> ([Rect; 4], bool) {
         let compact = view.h < 660.0;
         if compact {
             let rows = [
@@ -91,7 +91,6 @@ impl MainMenu {
                 Rect::new(56.0, 252.0, 360.0, 48.0),
                 Rect::new(56.0, 304.0, 360.0, 48.0),
                 Rect::new(56.0, 356.0, 360.0, 48.0),
-                Rect::new(56.0, 408.0, 360.0, 48.0),
             ];
             (rows, compact)
         } else {
@@ -100,7 +99,6 @@ impl MainMenu {
                 Rect::new(56.0, 396.0, 360.0, 56.0),
                 Rect::new(56.0, 460.0, 360.0, 56.0),
                 Rect::new(56.0, 524.0, 360.0, 56.0),
-                Rect::new(56.0, 588.0, 360.0, 56.0),
             ];
             (rows, compact)
         }
@@ -123,9 +121,8 @@ impl MainMenu {
                     MenuAction::Play
                 }
             }
-            1 => MenuAction::Story,
-            2 => MenuAction::Workshop,
-            3 => MenuAction::Records,
+            1 => MenuAction::Workshop,
+            2 => MenuAction::Records,
             _ => MenuAction::Settings,
         }
     }
@@ -189,10 +186,10 @@ impl MainMenu {
 
         // keyboard focus (shared with mouse hover)
         if is_key_pressed(KeyCode::Down) || is_key_pressed(KeyCode::S) {
-            self.focus = (self.focus + 1) % 5;
+            self.focus = (self.focus + 1) % 4;
         }
         if is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::W) {
-            self.focus = (self.focus + 4) % 5;
+            self.focus = (self.focus + 3) % 4;
         }
         if settings.controls.menu_key.pressed() {
             self.confirm_quit = true;
@@ -344,7 +341,7 @@ impl MainMenu {
             Color::new(1.0, 1.0, 1.0, 1.0),
         );
 
-        // THE DELLENING — subtitle under the logo (prominent)
+        // THE DELLENING subtitle under the logo (prominent)
         let tag = "THE DELLENING";
         let td = measure_text(tag, ui.font("condensed-bold"), (35.0 * s) as u16, 1.0);
         let tx = 52.0 + title_w / 2.0 - td.width / 2.0;
@@ -380,14 +377,12 @@ impl MainMenu {
 
         let icons = [
             "icon_play",
-            "icon_story",
             "icon_workshop",
             "icon_records",
             "icon_settings",
         ];
         let labels = [
             if show_continue { "Continue" } else { "Play" },
-            "Haliade story",
             "Workshop",
             "Records",
             "Settings",

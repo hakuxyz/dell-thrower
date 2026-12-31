@@ -7,7 +7,7 @@ use crate::game::progression::Progression;
 use crate::physics::{PhysicsConfig, ProjectileState};
 use crate::save::SaveData;
 use crate::settings::Settings;
-use crate::ui::{plate, rgb, UiManager, View, INK, PAPER, SODIUM};
+use crate::ui::{plate, rgb, Button, UiManager, View, INK, PAPER, SODIUM};
 
 const GROUND_Y: f32 = 560.0;
 const PLAYER_X: f32 = 300.0;
@@ -57,6 +57,7 @@ enum PickupKind {
     Bolt,
     Ram,
     Golden,
+    Visnux,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -161,6 +162,12 @@ pub struct DellerSurfers {
     result_saw_press: bool,
     final_sound_done: bool,
     return_to_hub: bool,
+    paused: bool,
+    pause_button: Button,
+    resume_button: Button,
+    quit_button: Button,
+    next_tree_x: f32,
+    tree_coins_run: u64,
 }
 
 impl DellerSurfers {
@@ -208,6 +215,7 @@ impl DellerSurfers {
             next_pattern_x: 900.0,
             next_ram_x: 2400.0,
             next_golden_x: 9000.0,
+            next_tree_x: 22000.0,
             bolts: 0,
             ram_sticks: 0,
             ram_timer: 0.0,
@@ -236,6 +244,11 @@ impl DellerSurfers {
             result_saw_press: false,
             final_sound_done: false,
             return_to_hub: false,
+            paused: false,
+            pause_button: Button::new(Rect::new(0.0, 0.0, 10.0, 10.0), "").ghost(),
+            resume_button: Button::new(Rect::new(0.0, 0.0, 10.0, 10.0), "Resume"),
+            quit_button: Button::new(Rect::new(0.0, 0.0, 10.0, 10.0), "Quit to hub"),
+            tree_coins_run: 0,
         }
     }
 
@@ -439,8 +452,47 @@ impl DellerSurfers {
             }
             return;
         }
-        if self.phase == SurferPhase::Running && settings.controls.menu_key.pressed() {
-            self.return_to_hub = true;
+        // pause rules match the thrower: icon, P or ESC pauses. while paused,
+        // ESC leaves the run, icon or Resume continues, Quit goes to the hub.
+        {
+            let s = View::new(settings.ui_scale()).s;
+            self.pause_button.rect =
+                Rect::new(screen_width() - 80.0 * s, 64.0 * s, 56.0 * s, 44.0 * s);
+            self.resume_button.rect = Rect::new(
+                screen_width() / 2.0 - 150.0 * s,
+                screen_height() / 2.0 + 38.0 * s,
+                140.0 * s,
+                44.0 * s,
+            );
+            self.quit_button.rect = Rect::new(
+                screen_width() / 2.0 + 10.0 * s,
+                screen_height() / 2.0 + 38.0 * s,
+                140.0 * s,
+                44.0 * s,
+            );
+        }
+        if self.paused {
+            let mouse = Vec2::from(mouse_position());
+            if settings.controls.menu_key.pressed() {
+                self.paused = false;
+                self.return_to_hub = true;
+                return;
+            }
+            if self.pause_button.update(dt, mouse) || self.resume_button.update(dt, mouse) {
+                self.paused = false;
+            }
+            if self.quit_button.update(dt, mouse) {
+                self.paused = false;
+                self.return_to_hub = true;
+            }
+            return;
+        }
+        if self.phase == SurferPhase::Running
+            && (self.pause_button.update(dt, Vec2::from(mouse_position()))
+                || settings.controls.pause_key.pressed()
+                || settings.controls.menu_key.pressed())
+        {
+            self.paused = true;
             return;
         }
 
@@ -513,6 +565,12 @@ impl DellerSurfers {
             SurferPhase::ReviveOffer | SurferPhase::AdPlaying => {}
             SurferPhase::FinalThrow => self.step_final_throw(dt, audio),
             SurferPhase::Result => {}
+        }
+        if self.tree_coins_run > 0 {
+            let n = self.tree_coins_run;
+            self.tree_coins_run = 0;
+            progression.save_data.statistics.visnux_coins += n;
+            save_data.statistics.visnux_coins += n;
         }
         if self.phase == SurferPhase::Result && !self.rewarded {
             self.rewarded = true;
@@ -879,6 +937,12 @@ impl DellerSurfers {
                         self.score += 500.0 * mult;
                         audio.play_sound("throw_heavy");
                     }
+                    PickupKind::Visnux => {
+                        self.tree_coins_run += 1;
+                        self.bolts += 25;
+                        self.score += 1000.0 * mult;
+                        audio.play_sound("success_chime");
+                    }
                 }
             }
         }
@@ -1059,6 +1123,19 @@ impl DellerSurfers {
                 });
             }
             self.next_golden_x += rand::gen_range(7000.0, 10000.0);
+        }
+        while self.next_tree_x < self.distance_px + 1700.0 {
+            if !self.x_in_gap(self.next_tree_x) {
+                self.pickups.push(Pickup {
+                    kind: PickupKind::Visnux,
+                    x: self.next_tree_x,
+                    y: GROUND_Y - 220.0,
+                    taken: false,
+                    phase: rand::gen_range(0.0, std::f32::consts::TAU),
+                });
+            }
+            // rare by design. the tree does not grow on every corner.
+            self.next_tree_x += rand::gen_range(28000.0, 42000.0);
         }
     }
 
@@ -1364,6 +1441,26 @@ impl DellerSurfers {
                     }
                 }
                 PickupKind::Golden => self.draw_hex_bolt(sx, sy, s, p.phase, true),
+                PickupKind::Visnux => {
+                    // the rare tree coin, slowly turning like it pays rent
+                    draw_circle_lines(sx, sy, 34.0 * s, 2.0 * s, SODIUM);
+                    if let Some(tex) = assets.art("visnux") {
+                        let w = 58.0 * s;
+                        let h = 58.0 * s;
+                        draw_texture_ex(
+                            tex,
+                            sx - w / 2.0,
+                            sy - h / 2.0,
+                            Color::new(1.0, 1.0, 1.0, 1.0),
+                            DrawTextureParams {
+                                dest_size: Some(vec2(w, h)),
+                                rotation: p.phase + self.time * 1.8,
+                                pivot: Some(vec2(w / 2.0, h / 2.0)),
+                                ..Default::default()
+                            },
+                        );
+                    }
+                }
             }
         }
         // pickup rings: expanding outline where a bolt was grabbed
@@ -1489,6 +1586,28 @@ impl DellerSurfers {
         }
 
         self.draw_hud(ui, settings, s, vw);
+        if self.phase == SurferPhase::Running || self.paused {
+            // pause plate, same slot as the thrower (below the top-right text)
+            let prect = self.pause_button.rect;
+            let hovered = prect.contains(Vec2::from(mouse_position()));
+            plate(prect, 10.0 * s, if hovered { PAPER } else { INK }, 3.0 * s);
+            if let Some(tex) = assets.art("icon_pause") {
+                let d = vec2(24.0 * s, 24.0 * s);
+                draw_texture_ex(
+                    tex,
+                    prect.center().x - d.x / 2.0,
+                    prect.center().y - d.y / 2.0,
+                    if hovered { INK } else { ui.theme.primary },
+                    DrawTextureParams {
+                        dest_size: Some(d),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        if self.paused {
+            self.draw_pause_overlay(ui, s);
+        }
 
         if matches!(self.phase, SurferPhase::Caught | SurferPhase::ReviveOffer) {
             let text = "CAUGHT!";
@@ -1875,64 +1994,52 @@ impl DellerSurfers {
             }
         }
 
-        // the boot window sliding in from off-screen left. it is not a monster,
-        // it is an operating system reclaiming its device.
-        let right_edge = PLAYER_X - 120.0 + pressure * 55.0;
-        let wx = right_edge - 250.0;
-        let wy = GROUND_Y - 330.0;
-        let win = Rect::new(wx * s, wy * s, 250.0 * s, 300.0 * s);
-        plate(win, 14.0 * s, crate::ui::PANEL, 3.0 * s);
-        // title bar
-        let title = Rect::new(win.x, win.y, win.w, 36.0 * s);
-        plate(title, 10.0 * s, INK, 0.0);
-        assets.draw_haliade(
-            "logo",
-            vec2(title.x + 26.0 * s, title.center().y),
-            28.0 / 128.0 * s,
-            Color::new(1.0, 1.0, 1.0, 1.0),
-        );
-        draw_text_ex(
-            "HALIADE",
-            title.x + 48.0 * s,
-            title.center().y + 6.0 * s,
-            TextParams {
-                font: ui.font("condensed-bold"),
-                font_size: (18.0 * s) as u16,
-                color: PAPER,
-                ..Default::default()
-            },
-        );
-        let status = match pressure as i32 {
-            0 => "distance: safe",
-            1 => "proximity warning",
-            2 => "proximity critical",
-            _ => "device secured",
-        };
-        let mut ly = win.y + 62.0 * s;
-        for line in ["haliade.sys", "securing device...", status] {
-            draw_text_ex(
-                line,
-                win.x + 16.0 * s,
-                ly,
-                TextParams {
-                    font: ui.font("mono"),
-                    font_size: (14.0 * s) as u16,
-                    color: ui.theme.text_secondary,
+        // the logo itself is the chaser now. no window, no block: the mark
+        // hangs off the left edge and creeps closer with every mistake.
+        if let Some(tex) = assets.get_haliade("logo") {
+            let size = 104.0 * s;
+            let cx = (PLAYER_X - 205.0 + pressure * 55.0) * s;
+            let bob = (self.time * 2.6).sin() * 7.0 * s;
+            let cy = (GROUND_Y - 185.0) * s + bob;
+            let alpha = (0.62 + p3 * 0.38).clamp(0.0, 1.0);
+            // dark halo so the mark reads against the buildings
+            draw_circle(
+                cx,
+                cy,
+                size * 0.62,
+                Color::new(0.05, 0.04, 0.10, alpha * 0.55),
+            );
+            let tint = if pressure >= 3.0 {
+                Color::new(1.0, 0.45, 0.55, alpha)
+            } else {
+                Color::new(1.0, 1.0, 1.0, alpha)
+            };
+            draw_texture_ex(
+                tex,
+                cx - size / 2.0,
+                cy - size / 2.0,
+                tint,
+                DrawTextureParams {
+                    dest_size: Some(vec2(size, size)),
                     ..Default::default()
                 },
             );
-            ly += 24.0 * s;
-        }
-        // blinking cursor, because of course there is a blinking cursor
-        if (self.time * 2.0).sin() > 0.0 {
+            // tiny status under the mark, because of course there is a status
+            let status = match pressure as i32 {
+                0 => "haliade.sys // safe",
+                1 => "haliade.sys // warning",
+                2 => "haliade.sys // critical",
+                _ => "haliade.sys // secured",
+            };
+            let sd = measure_text(status, ui.font("mono"), (12.0 * s) as u16, 1.0);
             draw_text_ex(
-                "_",
-                win.x + 16.0 * s,
-                ly,
+                status,
+                cx - sd.width / 2.0,
+                cy + size / 2.0 + 16.0 * s,
                 TextParams {
                     font: ui.font("mono"),
-                    font_size: (14.0 * s) as u16,
-                    color: ui.theme.primary,
+                    font_size: (12.0 * s) as u16,
+                    color: Color::new(0.75, 0.8, 1.0, alpha * 0.95),
                     ..Default::default()
                 },
             );
@@ -2079,6 +2186,40 @@ impl DellerSurfers {
                 ..Default::default()
             },
         );
+    }
+
+    fn draw_pause_overlay(&self, ui: &UiManager, s: f32) {
+        draw_rectangle(
+            0.0,
+            0.0,
+            screen_width(),
+            screen_height(),
+            Color::new(INK.r, INK.g, INK.b, 0.45),
+        );
+        let panel = Rect::new(
+            screen_width() / 2.0 - 180.0 * s,
+            screen_height() / 2.0 - 95.0 * s,
+            360.0 * s,
+            190.0 * s,
+        );
+        plate(panel, 16.0 * s, crate::ui::PANEL, 3.0 * s);
+        let t = "PAUSED";
+        let d = measure_text(t, ui.font("condensed-bold"), (40.0 * s) as u16, 1.0);
+        draw_text_ex(
+            t,
+            panel.center().x - d.width / 2.0,
+            panel.center().y - 6.0 * s,
+            TextParams {
+                font: ui.font("condensed-bold"),
+                font_size: (40.0 * s) as u16,
+                color: PAPER,
+                ..Default::default()
+            },
+        );
+        self.resume_button
+            .draw(&ui.theme, ui.font("condensed-bold"), 20.0 * s);
+        self.quit_button
+            .draw(&ui.theme, ui.font("condensed-bold"), 20.0 * s);
     }
 
     fn draw_hud(&self, ui: &UiManager, settings: &Settings, s: f32, vw: f32) {
@@ -2271,6 +2412,25 @@ mod tests {
         assert!(!s.grounded && s.vel_y < 0.0);
         run_steps(&mut s, 90, SurferInput::default());
         assert!(s.grounded);
+    }
+
+    #[test]
+    fn visnux_coin_counts_into_save_stats() {
+        let mut s = DellerSurfers::new(DellModel::Classic);
+        let mut audio = crate::audio::AudioManager::silent_for_tests();
+        let mut prog = Progression::new();
+        let mut save = SaveData::default();
+        s.tree_coins_run = 1;
+        s.step(
+            1.0 / 60.0,
+            &SurferInput::default(),
+            &mut audio,
+            &mut prog,
+            &mut save,
+        );
+        assert_eq!(s.tree_coins_run, 0);
+        assert_eq!(save.statistics.visnux_coins, 1);
+        assert_eq!(prog.save_data.statistics.visnux_coins, 1);
     }
 
     #[test]

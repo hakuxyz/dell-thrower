@@ -43,6 +43,9 @@ pub struct SaveData {
     pub tutorial_seen: bool,
     #[serde(default)]
     pub tutorial_completed: bool,
+    // spare parts for the repair bench. starts stocked, bought with bolts
+    #[serde(default)]
+    pub repair_parts: u32,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -72,6 +75,22 @@ pub struct Statistics {
     pub bolts_spent: u64,
     pub critical_hits: u64,
     pub perfect_throws: u64,
+    #[serde(default)]
+    pub visnux_coins: u64,
+    #[serde(default)]
+    pub machines_repaired: u64,
+    #[serde(default)]
+    pub machines_discarded: u64,
+    #[serde(default)]
+    pub faults_diagnosed: u64,
+    #[serde(default)]
+    pub parts_consumed: u64,
+    #[serde(default)]
+    pub repair_streak: u32,
+    #[serde(default)]
+    pub best_repair_streak: u32,
+    #[serde(default)]
+    pub total_repair_seconds: f64,
 }
 
 // kept only so pre-removal saves still load. the fights are gone, the data stays.
@@ -92,6 +111,7 @@ pub enum GameModeSave {
     InstallationChallenge,
     ThrowingRange,
     Surfers,
+    RepairDells,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -125,6 +145,7 @@ impl Default for SaveData {
                 GameModeSave::Story,
                 GameModeSave::ThrowingRange,
                 GameModeSave::Surfers,
+                GameModeSave::RepairDells,
             ],
             completed_bosses: Vec::new(),
             story_progress: StoryProgress::default(),
@@ -135,6 +156,7 @@ impl Default for SaveData {
             best_surfer_run: 0,
             tutorial_seen: false,
             tutorial_completed: false,
+            repair_parts: 6,
         }
     }
 }
@@ -152,6 +174,14 @@ impl Default for Statistics {
             bolts_spent: 0,
             critical_hits: 0,
             perfect_throws: 0,
+            visnux_coins: 0,
+            machines_repaired: 0,
+            machines_discarded: 0,
+            faults_diagnosed: 0,
+            parts_consumed: 0,
+            repair_streak: 0,
+            best_repair_streak: 0,
+            total_repair_seconds: 0.0,
         }
     }
 }
@@ -215,6 +245,19 @@ impl SaveData {
             // never ambush an existing player with the first-launch question
             if self.total_throws > 0 || self.lifetime_currency > 0 || self.installation_complete {
                 self.tutorial_seen = true;
+            }
+        }
+        if self.version < 4 {
+            self.version = 4;
+            if !self.unlocked_modes.contains(&GameModeSave::RepairDells) {
+                self.unlocked_modes.push(GameModeSave::RepairDells);
+            }
+            if self.repair_parts == 0 {
+                self.repair_parts = 6;
+            }
+            // legacy saves finished the story before counters existed
+            if self.installation_complete && self.installations_completed == 0 {
+                self.installations_completed = 1;
             }
         }
     }
@@ -458,7 +501,9 @@ mod tests {
         let mut save = SaveData::default();
         save.version = 0;
         save.migrate();
-        assert_eq!(save.version, 3);
+        assert_eq!(save.version, 4);
+        assert!(save.unlocked_modes.contains(&GameModeSave::RepairDells));
+        assert_eq!(save.repair_parts, 6);
         assert!(save.unlocked_modes.contains(&GameModeSave::Surfers));
         // a save with no progress yet still gets the first-launch question
         assert!(!save.tutorial_seen);
@@ -468,7 +513,7 @@ mod tests {
         veteran.version = 2;
         veteran.total_throws = 12;
         veteran.migrate();
-        assert_eq!(veteran.version, 3);
+        assert_eq!(veteran.version, 4);
         assert!(veteran.tutorial_seen);
         assert!(!veteran.tutorial_completed);
     }

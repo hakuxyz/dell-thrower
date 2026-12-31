@@ -1409,6 +1409,7 @@ pub enum Cosmetic {
     HolographicSkin,
     GoldenLogo,
     GlitchEffect,
+    VisnuxTree,
 }
 
 impl Cosmetic {
@@ -1424,6 +1425,7 @@ impl Cosmetic {
             Cosmetic::HolographicSkin => "Holographic Skin",
             Cosmetic::GoldenLogo => "Golden Logo",
             Cosmetic::GlitchEffect => "Glitch Effect",
+            Cosmetic::VisnuxTree => "Visnux Tree",
         }
     }
 
@@ -1439,6 +1441,7 @@ impl Cosmetic {
             Cosmetic::HolographicSkin => "✨",
             Cosmetic::GoldenLogo => "💰",
             Cosmetic::GlitchEffect => "📺",
+            Cosmetic::VisnuxTree => "T",
         }
     }
 
@@ -1454,6 +1457,8 @@ impl Cosmetic {
             Cosmetic::HolographicSkin => 1800,
             Cosmetic::GoldenLogo => 2000,
             Cosmetic::GlitchEffect => 1500,
+            // reward-only skin from the tree coin. never sold, price is cosmetic.
+            Cosmetic::VisnuxTree => 0,
         }
     }
 
