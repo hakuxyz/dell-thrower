@@ -275,7 +275,7 @@ impl DellerSurfers {
     fn setup_tutorial_stage(&mut self, stage: u8) {
         self.tut_stage = stage;
         self.obstacles.clear();
-        self.pickups.clear();
+        self.pickups.retain(|p| p.kind == PickupKind::Visnux);
         self.gaps.clear();
         self.tut_airborne_over = false;
         self.tut_slid_over = false;
@@ -322,7 +322,9 @@ impl DellerSurfers {
     }
 
     fn tutorial_step(&mut self, dt: f32, audio: &mut AudioManager) {
-        if self.tut_done {
+        // endless runs have no lessons. without this guard the stage machine
+        // kept resetting the world (and eating pickups) during normal play.
+        if !self.tutorial || self.tut_done {
             return;
         }
         if !self.grounded {
@@ -1455,7 +1457,6 @@ impl DellerSurfers {
                             DrawTextureParams {
                                 dest_size: Some(vec2(w, h)),
                                 rotation: p.phase + self.time * 1.8,
-                                pivot: Some(vec2(w / 2.0, h / 2.0)),
                                 ..Default::default()
                             },
                         );
@@ -1536,14 +1537,21 @@ impl DellerSurfers {
                 PLAYER_X * s,
                 (self.player_y - dh / s / 2.0) * s + if self.sliding { 6.0 * s } else { 0.0 },
             );
-            assets.draw_dell_sprite(
-                self.model,
-                mood,
-                center,
-                vec2(dw, dh),
-                rot,
-                Color::new(1.0, 1.0, 1.0, 1.0),
-            );
+            if self
+                .equipped_cosmetics
+                .contains(&crate::game::garage::Cosmetic::VisnuxTree)
+            {
+                assets.draw_visnux_skin(center, vec2(dw, dh), rot);
+            } else {
+                assets.draw_dell_sprite(
+                    self.model,
+                    mood,
+                    center,
+                    vec2(dw, dh),
+                    rot,
+                    Color::new(1.0, 1.0, 1.0, 1.0),
+                );
+            }
             assets.draw_cosmetic_overlay(&self.equipped_cosmetics, center, vec2(dw, dh));
             if self.gliding {
                 // open lid: fall is capped, show speed lines
@@ -1994,21 +2002,14 @@ impl DellerSurfers {
             }
         }
 
-        // the logo itself is the chaser now. no window, no block: the mark
-        // hangs off the left edge and creeps closer with every mistake.
+        // the logo itself is the chaser now. no window, no halo, no status
+        // text: just the mark, slowly spinning, creeping closer per mistake.
         if let Some(tex) = assets.get_haliade("logo") {
-            let size = 104.0 * s;
+            let size = 110.0 * s;
             let cx = (PLAYER_X - 205.0 + pressure * 55.0) * s;
             let bob = (self.time * 2.6).sin() * 7.0 * s;
             let cy = (GROUND_Y - 185.0) * s + bob;
             let alpha = (0.62 + p3 * 0.38).clamp(0.0, 1.0);
-            // dark halo so the mark reads against the buildings
-            draw_circle(
-                cx,
-                cy,
-                size * 0.62,
-                Color::new(0.05, 0.04, 0.10, alpha * 0.55),
-            );
             let tint = if pressure >= 3.0 {
                 Color::new(1.0, 0.45, 0.55, alpha)
             } else {
@@ -2021,25 +2022,7 @@ impl DellerSurfers {
                 tint,
                 DrawTextureParams {
                     dest_size: Some(vec2(size, size)),
-                    ..Default::default()
-                },
-            );
-            // tiny status under the mark, because of course there is a status
-            let status = match pressure as i32 {
-                0 => "haliade.sys // safe",
-                1 => "haliade.sys // warning",
-                2 => "haliade.sys // critical",
-                _ => "haliade.sys // secured",
-            };
-            let sd = measure_text(status, ui.font("mono"), (12.0 * s) as u16, 1.0);
-            draw_text_ex(
-                status,
-                cx - sd.width / 2.0,
-                cy + size / 2.0 + 16.0 * s,
-                TextParams {
-                    font: ui.font("mono"),
-                    font_size: (12.0 * s) as u16,
-                    color: Color::new(0.75, 0.8, 1.0, alpha * 0.95),
+                    rotation: self.time * (0.9 + p3 * 1.8),
                     ..Default::default()
                 },
             );
@@ -2412,6 +2395,42 @@ mod tests {
         assert!(!s.grounded && s.vel_y < 0.0);
         run_steps(&mut s, 90, SurferInput::default());
         assert!(s.grounded);
+    }
+
+    #[test]
+    fn tree_coin_spawns_in_real_step_flow() {
+        let mut s = DellerSurfers::new(DellModel::Classic);
+        s.next_tree_x = 1600.0; // pull the rare coin into test range
+        let mut audio = crate::audio::AudioManager::silent_for_tests();
+        let mut prog = Progression::new();
+        let mut save = SaveData::default();
+        for _ in 0..120 {
+            s.step(
+                1.0 / 60.0,
+                &SurferInput::default(),
+                &mut audio,
+                &mut prog,
+                &mut save,
+            );
+        }
+        assert!(
+            s.pickups.iter().any(|p| p.kind == PickupKind::Visnux),
+            "no tree coin after 120 steps"
+        );
+    }
+
+    #[test]
+    fn tree_coin_spawns_ahead_eventually() {
+        let mut s = DellerSurfers::new(DellModel::Classic);
+        let mut audio = crate::audio::AudioManager::silent_for_tests();
+        s.spawn_ahead(&mut audio);
+        // first tree coin is far out by design; walk the world forward
+        s.distance_px = 21_000.0;
+        s.spawn_ahead(&mut audio);
+        assert!(s
+            .pickups
+            .iter()
+            .any(|p| p.kind == PickupKind::Visnux && !p.taken));
     }
 
     #[test]

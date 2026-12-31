@@ -727,14 +727,18 @@ impl ThrowingGameplay {
         if self.phase == ThrowPhase::Charging && self.charge > 0.9 && !self.reduced_motion {
             held_center.x += (self.time * 40.0).sin() * 2.0;
         }
-        assets.draw_dell_sprite(
-            self.dell_model,
-            crate::assets::DellMood::Calm,
-            held_center,
-            vec2(dw, dh),
-            self.aim_angle * 0.35,
-            Color::new(1.0, 1.0, 1.0, 1.0),
-        );
+        if cosmetics.contains(&crate::game::garage::Cosmetic::VisnuxTree) {
+            assets.draw_visnux_skin(held_center, vec2(dw, dh), self.aim_angle * 0.35);
+        } else {
+            assets.draw_dell_sprite(
+                self.dell_model,
+                crate::assets::DellMood::Calm,
+                held_center,
+                vec2(dw, dh),
+                self.aim_angle * 0.35,
+                Color::new(1.0, 1.0, 1.0, 1.0),
+            );
+        }
         assets.draw_cosmetic_overlay(cosmetics, held_center, vec2(dw, dh));
     }
 
@@ -764,14 +768,18 @@ impl ThrowingGameplay {
             _ => crate::assets::DellMood::Panic,
         };
         let center = vec2(proj.position.x, proj.position.y - (dh - proj.height) / 2.0);
-        assets.draw_dell_sprite(
-            self.dell_model,
-            mood,
-            center,
-            vec2(dw, dh),
-            proj.rotation,
-            Color::new(1.0, 1.0, 1.0, 1.0),
-        );
+        if cosmetics.contains(&crate::game::garage::Cosmetic::VisnuxTree) {
+            assets.draw_visnux_skin(center, vec2(dw, dh), proj.rotation);
+        } else {
+            assets.draw_dell_sprite(
+                self.dell_model,
+                mood,
+                center,
+                vec2(dw, dh),
+                proj.rotation,
+                Color::new(1.0, 1.0, 1.0, 1.0),
+            );
+        }
         assets.draw_cosmetic_overlay(cosmetics, center, vec2(dw, dh));
     }
 

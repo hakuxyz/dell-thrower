@@ -2435,7 +2435,7 @@ impl UiManager {
         }
 
         // return hint
-        let hint = "Press any key to return...";
+        let hint = "press any key to go back to throwing dells";
         let hd = measure_text(hint, self.font("condensed-bold"), 16, 1.0);
         draw_text_ex(
             hint,

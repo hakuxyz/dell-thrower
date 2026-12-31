@@ -693,7 +693,7 @@ impl GameModes {
                 };
                 let title = if is_haliade { "HALIADE" } else { "STANDARD" };
                 let sub = if is_haliade {
-                    "haliade.sys // shifts available"
+                    ""
                 } else {
                     "Throwing and surfing. The classics."
                 };
@@ -771,21 +771,6 @@ impl GameModes {
                             } else {
                                 ui.theme.text_secondary
                             },
-                            ..Default::default()
-                        },
-                    );
-                }
-                if is_haliade {
-                    let foot = "POST check: caffeine nominal";
-                    let fd = measure_text(foot, ui.font("mono"), (13.0 * s) as u16, 1.0);
-                    draw_text_ex(
-                        foot,
-                        rect.right() - 20.0 * s - fd.width,
-                        rect.bottom() - 16.0 * s,
-                        TextParams {
-                            font: ui.font("mono"),
-                            font_size: (13.0 * s) as u16,
-                            color: if hovered { INK } else { ui.theme.text_disabled },
                             ..Default::default()
                         },
                     );
@@ -1134,20 +1119,6 @@ impl GameModes {
                 );
             }
         }
-
-        let hint = "Esc: back";
-        let hd = measure_text(hint, ui.font("regular"), (16.0 * s) as u16, 1.0);
-        draw_text_ex(
-            hint,
-            screen_width() / 2.0 - hd.width / 2.0,
-            screen_height() - 28.0 * s,
-            TextParams {
-                font: ui.font("regular"),
-                font_size: (16.0 * s) as u16,
-                color: ui.theme.text_secondary,
-                ..Default::default()
-            },
-        );
     }
 
     pub fn draw_sandbox(&self, assets: &AssetManager, ui: &UiManager, throwing: &ThrowingGameplay) {

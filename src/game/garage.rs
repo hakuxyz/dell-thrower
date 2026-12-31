@@ -617,14 +617,27 @@ impl Garage {
             } else {
                 (108.0, 91.0)
             };
-            assets.draw_dell_sprite(
-                *model,
-                crate::assets::DellMood::Calm,
-                vec2(rect.center().x - 14.0, rect.y + 64.0),
-                vec2(dw, dh),
-                0.0,
-                tint,
-            );
+            if is_equipped
+                && progression
+                    .save_data
+                    .equipped_cosmetics
+                    .contains(&Cosmetic::VisnuxTree)
+            {
+                assets.draw_visnux_skin(
+                    vec2(rect.center().x - 14.0, rect.y + 64.0),
+                    vec2(dw, dh),
+                    0.0,
+                );
+            } else {
+                assets.draw_dell_sprite(
+                    *model,
+                    crate::assets::DellMood::Calm,
+                    vec2(rect.center().x - 14.0, rect.y + 64.0),
+                    vec2(dw, dh),
+                    0.0,
+                    tint,
+                );
+            }
             // cosmetics preview belongs on the equipped dell only, not every card
             if is_equipped {
                 assets.draw_cosmetic_overlay(
@@ -916,12 +929,7 @@ impl Garage {
         }
     }
 
-    fn draw_cosmetics_tab(
-        &self,
-        _assets: &AssetManager,
-        ui: &UiManager,
-        progression: &Progression,
-    ) {
+    fn draw_cosmetics_tab(&self, assets: &AssetManager, ui: &UiManager, progression: &Progression) {
         use crate::ui::{plate, INK, PAPER, SODIUM};
         let cells = self.cosmetic_cells(progression);
         let mut prev_shop: Option<bool> = None;
@@ -969,18 +977,23 @@ impl Garage {
                 if equipped { INK } else { ui.theme.primary },
                 2.0,
             );
-            let idims = measure_text(&initials, ui.font("condensed-bold"), 18, 1.0);
-            draw_text_ex(
-                &initials,
-                chip.center().x - idims.width / 2.0,
-                chip.center().y + 6.0,
-                TextParams {
-                    font: ui.font("condensed-bold"),
-                    font_size: 18,
-                    color: PAPER,
-                    ..Default::default()
-                },
-            );
+            if *cosmetic == Cosmetic::VisnuxTree {
+                // the skin cell shows the actual tree, not two letters
+                assets.draw_visnux_skin(chip.center(), vec2(56.0, 56.0), 0.0);
+            } else {
+                let idims = measure_text(&initials, ui.font("condensed-bold"), 18, 1.0);
+                draw_text_ex(
+                    &initials,
+                    chip.center().x - idims.width / 2.0,
+                    chip.center().y + 6.0,
+                    TextParams {
+                        font: ui.font("condensed-bold"),
+                        font_size: 18,
+                        color: PAPER,
+                        ..Default::default()
+                    },
+                );
+            }
 
             let nd = measure_text(cosmetic.name(), ui.font("condensed"), 13, 1.0);
             draw_text_ex(

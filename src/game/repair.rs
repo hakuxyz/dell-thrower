@@ -1171,17 +1171,6 @@ impl RepairDells {
                 ..Default::default()
             },
         );
-        draw_text_ex(
-            "endless shift // queue never empties",
-            24.0,
-            64.0,
-            TextParams {
-                font: ui.font("mono"),
-                font_size: 13,
-                color: ui.theme.text_secondary,
-                ..Default::default()
-            },
-        );
 
         // pause plate, thrower slot
         let prect = self.pause_button.rect;
@@ -1395,14 +1384,22 @@ impl RepairDells {
         }
         // the player's own Dell stands by the bench. it is not the patient.
         let you_c = vec2(bench.right() - 64.0, bench.y + 215.0);
-        assets.draw_dell_sprite(
-            player_model,
-            DellMood::Calm,
-            you_c,
-            vec2(88.0, 74.0),
-            0.0,
-            Color::new(1.0, 1.0, 1.0, 1.0),
-        );
+        if progression
+            .save_data
+            .equipped_cosmetics
+            .contains(&crate::game::garage::Cosmetic::VisnuxTree)
+        {
+            assets.draw_visnux_skin(you_c, vec2(88.0, 74.0), 0.0);
+        } else {
+            assets.draw_dell_sprite(
+                player_model,
+                DellMood::Calm,
+                you_c,
+                vec2(88.0, 74.0),
+                0.0,
+                Color::new(1.0, 1.0, 1.0, 1.0),
+            );
+        }
         draw_text_ex(
             &format!("YOU: {}", player_model.name()),
             you_c.x - 52.0,
