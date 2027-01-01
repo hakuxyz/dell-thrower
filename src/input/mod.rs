@@ -2,9 +2,9 @@ use crate::settings::Settings;
 use macroquad::prelude::*;
 use std::collections::HashSet;
 
-// shared touch helpers. menus keep using mouse_position() because macroquad
-// already mirrors a single touch into mouse events; gameplay modes use these
-// actions so touch is not just "an invisible cursor" during play.
+// touch helpers. menus ride mouse_position() (macroquad mirrors one finger
+// into mouse events for free); gameplay uses these so a tap is not just an
+// invisible cursor while playing.
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct TouchAction {
@@ -122,7 +122,7 @@ impl TouchUi {
                 self.secondary_down = true;
                 continue;
             }
-            // left half (excluding pause area) is the aim/stick region
+            // left side is stick country (pause area excluded)
             let in_aim_zone = p.x < screen_width() * 0.45 && p.y > screen_height() * 0.20;
             match self.aim_touch {
                 Some(id) if id == t.id => {
@@ -142,7 +142,7 @@ impl TouchUi {
                     seen_aim = true;
                 }
                 _ => {
-                    // tap anywhere else (right side non-button) is a generic tap
+                    // everything else is just a tap
                     if matches!(t.phase, TouchPhase::Started) {
                         self.taps.push(p);
                     }
@@ -150,7 +150,7 @@ impl TouchUi {
             }
         }
         if !seen_aim && self.aim_touch.is_some() {
-            // if the tracked finger vanished, drop the stick
+            // finger gone (lifted, off-screen, whatever): stick is dead
             if let Some(id) = self.aim_touch {
                 if !fresh_ids.contains(&id) {
                     self.aim_touch = None;
@@ -384,7 +384,7 @@ impl TouchUi {
 pub fn show_software_keyboard(show: bool) {
     #[cfg(target_os = "android")]
     {
-        // miniquad exposes this on android; on desktop it's a no-op here.
+        // miniquad-only toy. on desktop there is nothing to do.
         unsafe {
             let env = miniquad::native::android::attach_jni_env();
             let activity = miniquad::native::android::ACTIVITY;

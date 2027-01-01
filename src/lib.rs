@@ -34,7 +34,7 @@ async fn amain() {
     game.run().await;
 }
 
-// miniquad android loads the cdylib and calls quad_main().
+// android loads the cdylib and calls quad_main. that's the whole entry.
 #[cfg(target_os = "android")]
 #[no_mangle]
 pub extern "C" fn quad_main() {

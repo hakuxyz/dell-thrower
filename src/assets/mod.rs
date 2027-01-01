@@ -83,10 +83,6 @@ impl AssetManager {
     fn load_embedded_textures(textures: &mut HashMap<String, Texture2D>) {
         let embedded: Vec<(&str, &[u8])> = vec![
             (
-                "dell_placeholder",
-                include_bytes!("../../assets/sprites/projectiles/dell_placeholder.png"),
-            ),
-            (
                 "particle",
                 include_bytes!("../../assets/sprites/projectiles/particle.png"),
             ),
@@ -507,7 +503,7 @@ impl AssetManager {
         if let Some(t) = self.textures.get(name) {
             return Some(t);
         }
-        self.textures.get("dell_placeholder")
+        None
     }
 
     pub fn get_haliade(&self, name: &str) -> Option<&Texture2D> {
@@ -515,22 +511,6 @@ impl AssetManager {
             return Some(t);
         }
         self.textures.get(name)
-    }
-
-    pub fn get_or_placeholder(&self, name: &str) -> &Texture2D {
-        if let Some(t) = self.textures.get(name) {
-            return t;
-        }
-        if let Some(t) = self.dell_textures.get(name) {
-            return t;
-        }
-        if let Some(t) = self.haliade_textures.get(name) {
-            return t;
-        }
-        self.art
-            .get("dell_tower_calm")
-            .or_else(|| self.textures.get("dell_placeholder"))
-            .unwrap()
     }
 
     // pos is the sprite centre

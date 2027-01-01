@@ -1135,10 +1135,9 @@ impl DellerSurfers {
             self.next_golden_x += rand::gen_range(7000.0, 10000.0);
         }
         while self.next_tree_x < self.distance_px + 1700.0 {
-            // never strand the rare coin in a gap or on an obstacle: slide it
-            // forward to the first clear stretch instead of dropping it.
-            // a desk matters most — its intended path is a slide underneath,
-            // and sliding passes far below the coin.
+            // a coin in a gap or on a desk is a coin nobody gets (desk means
+            // slide under it, and sliding passes way below the coin).
+            // nudge it forward onto clear ground instead of binning it.
             let mut tx = self.next_tree_x;
             for _ in 0..16 {
                 if let Some((_, b)) = self.gaps.iter().find(|(a, b)| tx > *a && tx < *b) {

@@ -1,5 +1,4 @@
-// desktop entry. the game logic lives in the library; android uses the
-// cdylib entry exported by lib.rs via macroquad::main.
+// desktop entry. the actual game lives in the lib so android shares it.
 use dell_thrower_2::game::Game;
 use dell_thrower_2::settings;
 use macroquad::prelude::*;

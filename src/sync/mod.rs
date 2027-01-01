@@ -2,9 +2,8 @@ use crate::save::{SaveData, SaveExport};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-// cloud sync is explicit and conservative. the local save is always playable
-// offline; sync never blocks the render thread and never overwrites a newer
-// save without the player choosing.
+// sync is manual and paranoid on purpose. local save always works offline,
+// nothing here runs on the render thread, nothing overwrites without asking.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -222,8 +221,8 @@ pub fn upload_save(
     }
 }
 
-// conservative sync: compare local revision against the last revision this
-// device saw from the server. both changed since then => conflict, keep both.
+// both sides moved since we last agreed? conflict. keep both copies,
+// let the player pick.
 pub fn decide(
     local: &SaveData,
     remote: Option<&RemoteSave>,

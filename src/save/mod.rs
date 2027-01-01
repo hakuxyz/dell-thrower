@@ -16,9 +16,8 @@ pub const EXPORT_FORMAT_VERSION: u32 = 1;
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SaveData {
     pub version: u32,
-    // monotonic counter bumped on every save. sync uses it (against the last
-    // revision both sides agreed on) to spot concurrent edits; manual import
-    // uses it to warn before replacing a newer local save with an older file.
+    // bumped on every save. sync compares against the last agreed revision to
+    // spot both-sides-edited conflicts, import warns before downgrading you.
     #[serde(default)]
     pub revision: u64,
     pub currency: u64,
@@ -350,7 +349,7 @@ impl SaveData {
             }
         }
         if self.version < 9 {
-            // 0.1.0-alpha ships endless + sandbox for everyone, old saves included
+            // alpha: endless + sandbox are for everyone now, old saves included
             self.version = 9;
             for mode in [GameModeSave::Endless, GameModeSave::Sandbox] {
                 if !self.unlocked_modes.contains(&mode) {
@@ -575,8 +574,7 @@ impl SaveData {
         Ok(())
     }
 
-    // documented export location: downloads folder on desktop, app external
-    // files dir on android. shown verbatim in the settings ui.
+    // where exports land. settings shows this verbatim, keep it accurate.
     pub fn export_path() -> PathBuf {
         crate::platform::shared_dir().join("dell-thrower-2-save.json")
     }
@@ -610,9 +608,8 @@ impl SaveData {
         Ok(Some(backup))
     }
 
-    // replace this save with an imported one. the caller must have shown the
-    // user both summaries first; a backup is taken here as the last line of
-    // defence so an import can never eat the only copy of a save.
+    // swap in an imported save. the caller shows both summaries first; we
+    // still take a backup here, an import must never eat the only copy.
     pub async fn apply_imported(&mut self, imported: SaveData) -> Result<PathBuf, String> {
         let backup = Self::backup_current()?.unwrap_or_else(|| Self::save_path());
         let landed = imported.revision.max(self.revision).saturating_add(1);
@@ -623,8 +620,7 @@ impl SaveData {
     }
 }
 
-// portable envelope around SaveData for manual export/import and cloud sync.
-// plain save.json files are also accepted on import for convenience.
+// export/import wrapper around the save. plain save.json imports too, why not.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SaveExport {
     pub format: String,
