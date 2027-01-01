@@ -1,5 +1,46 @@
 use std::path::{Path, PathBuf};
 
+// panic hook: release builds use panic=abort, so without this a crash is a
+// silent window-close. append the panic to crash.log next to the save data
+// so bug reports carry something to work with.
+pub fn install_crash_log() {
+    std::panic::set_hook(Box::new(|info| {
+        let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
+            s.to_string()
+        } else if let Some(s) = info.payload().downcast_ref::<String>() {
+            s.clone()
+        } else {
+            "unknown panic".to_string()
+        };
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+            .unwrap_or_else(|| "?".to_string());
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let text = format_crash_log(secs, &payload, &location);
+        eprintln!("{text}");
+        let path = data_dir().join("crash.log");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).ok();
+        }
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+        {
+            f.write_all(text.as_bytes()).ok();
+        }
+    }));
+}
+
+fn format_crash_log(secs: u64, payload: &str, location: &str) -> String {
+    format!("--- crash at unix {secs} ---\n{payload}\n  at {location}\n")
+}
+
 // write via a sibling tmp file + rename, so a crash mid-write never
 // leaves a half-written save or settings file behind
 pub fn write_atomic(path: &Path, data: &str) -> std::io::Result<()> {
@@ -120,6 +161,14 @@ fn android_dir_of(method: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crash_log_format_carries_payload_and_location() {
+        let text = format_crash_log(42, "boom", "src/game/mod.rs:1:2");
+        assert!(text.contains("unix 42"));
+        assert!(text.contains("boom"));
+        assert!(text.contains("src/game/mod.rs:1:2"));
+    }
 
     #[test]
     fn app_dirs_have_expected_leaf_names() {
