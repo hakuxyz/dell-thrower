@@ -1,8 +1,7 @@
 use std::path::{Path, PathBuf};
 
-// panic hook: release builds use panic=abort, so without this a crash is a
-// silent window-close. append the panic to crash.log next to the save data
-// so bug reports carry something to work with.
+// release builds abort on panic, so a crash is just the window vanishing.
+// log it next to the save or bug reports have nothing to work with.
 pub fn install_crash_log() {
     std::panic::set_hook(Box::new(|info| {
         let payload = if let Some(s) = info.payload().downcast_ref::<&str>() {
@@ -41,8 +40,7 @@ fn format_crash_log(secs: u64, payload: &str, location: &str) -> String {
     format!("--- crash at unix {secs} ---\n{payload}\n  at {location}\n")
 }
 
-// write via a sibling tmp file + rename, so a crash mid-write never
-// leaves a half-written save or settings file behind
+// tmp file + rename. crash halfway through and the old save is still intact
 pub fn write_atomic(path: &Path, data: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -52,9 +50,8 @@ pub fn write_atomic(path: &Path, data: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-// one app directory per platform. desktop keeps the historical dirs locations
-// so existing installs do not move; android uses the app-private files dir
-// because dirs::data_dir() has no HOME/XDG to anchor to there.
+// desktop keeps the dirs spots people already have saves in.
+// android: app-private files dir, there is no HOME to anchor to.
 
 pub fn data_dir() -> PathBuf {
     #[cfg(target_os = "android")]
@@ -80,8 +77,8 @@ pub fn config_dir() -> PathBuf {
         .join("dell-thrower-2")
 }
 
-// user-visible location for exported saves: downloads folder on desktop,
-// the app external files dir on android (no broad storage permission needed)
+// where exported saves land: downloads on desktop, app external files on
+// android. neither needs a storage permission nag.
 pub fn shared_dir() -> PathBuf {
     #[cfg(target_os = "android")]
     {
@@ -102,8 +99,7 @@ pub fn is_android() -> bool {
     cfg!(target_os = "android")
 }
 
-// android: Activity.getFilesDir() via the activity miniquad stashes for us.
-// called from the game thread during startup, same thread miniquad uses.
+// miniquad stashes the Activity for us. game thread only, call it upfront.
 #[cfg(target_os = "android")]
 fn android_files_dir() -> Option<PathBuf> {
     android_dir_of("getFilesDir")
@@ -111,7 +107,7 @@ fn android_files_dir() -> Option<PathBuf> {
 
 #[cfg(target_os = "android")]
 fn android_external_files_dir() -> Option<PathBuf> {
-    // getExternalFilesDir(null): app-specific external dir, no permission needed
+    // app-specific external dir. android does not ask permission for this one
     unsafe {
         let env = miniquad::native::android::attach_jni_env();
         let activity = miniquad::native::android::ACTIVITY;
@@ -172,8 +168,7 @@ mod tests {
 
     #[test]
     fn app_dirs_have_expected_leaf_names() {
-        // desktop layouts are part of the on-disk contract; android only
-        // needs the folder created under wherever the platform puts us
+        // these folder names are a promise to existing installs
         for dir in [data_dir(), config_dir(), shared_dir()] {
             assert!(!dir.as_os_str().is_empty());
         }

@@ -2059,7 +2059,7 @@ impl UiManager {
         cw: f32,
         row_y: f32,
     ) {
-        // locked for 0.1.0-alpha: no account or sync content ships behind this tab
+        // locked for alpha. nothing behind this tab, on purpose.
         let s = view.s;
         let cxp = cx + cw / 2.0;
         if let Some(tex) = assets.art("icon_lock") {

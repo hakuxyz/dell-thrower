@@ -16,8 +16,8 @@ pub struct Settings {
     pub sync: SyncSettings,
 }
 
-// cloud sync identity only. the session token lives in its own private file
-// (see crate::sync), never in settings that get shown or exported casually.
+// who this device is. the token lives in its own private file (crate::sync);
+// this settings file gets shown and exported casually, keep secrets out.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SyncSettings {
     #[serde(default = "default_server_url")]
@@ -291,8 +291,8 @@ pub fn touch_seen() -> bool {
     TOUCH_SEEN.with(|t| t.get()) || cfg!(target_os = "android")
 }
 
-// virtual touch controls appear once real touch input showed up (always on
-// android), and only while the player has not turned them off
+// touch controls appear once real fingers showed up (always on android),
+// unless the player switched them off
 pub fn touch_ui_active(settings: &Settings) -> bool {
     settings.controls.touch_controls && touch_seen()
 }

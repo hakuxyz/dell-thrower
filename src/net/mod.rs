@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-// shared http helpers so no feature needs a curl subprocess (android has none).
-// always called from background threads, never from the render loop.
+// tiny http helpers, so nothing shells out to curl (android has none anyway).
+// background threads only. never the render loop.
 
 fn agent(timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder()

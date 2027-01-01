@@ -74,7 +74,7 @@ pub struct ThrowingGameplay {
     pub run_best_combo: u32,
     pub target_m: f32,
     pub target_flash: f32,
-    // sandbox toolbar sets this so button clicks do not also charge a throw
+    // set by the sandbox toolbar so its clicks don't also start a throw
     pub input_blocked: bool,
 }
 

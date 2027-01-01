@@ -537,7 +537,7 @@ impl GameModes {
         touch: &crate::input::TouchUi,
     ) {
         let mouse = Vec2::from(mouse_position());
-        // toolbar geometry is in screen space below the HUD bolts plate
+        // toolbar is plain screen space, parked under the bolts plate
         let items = Self::sandbox_items();
         let mut bw = 0.0_f32;
         for (i, (_, _)) in items.iter().enumerate() {
@@ -549,7 +549,7 @@ impl GameModes {
         let toolbar = Rect::new(bx, by, bw, 64.0);
         let tool_hover = toolbar.contains(mouse);
 
-        // clicks on the toolbar must not start a charge in the thrower
+        // toolbar clicks must not charge a throw in the thrower
         throwing.input_blocked = tool_hover;
 
         throwing.update(dt, &mut Progression::new(), audio, settings, touch);
@@ -570,7 +570,7 @@ impl GameModes {
             }
         }
 
-        // spawn with a click anywhere above the toolbar (and not on HUD chrome)
+        // click = spawn, anywhere that is not the toolbar
         if is_mouse_button_pressed(MouseButton::Left) && !tool_hover && mouse.y < by - 8.0 {
             self.sandbox_spawn_at(mouse, audio);
         }
@@ -1270,10 +1270,8 @@ impl GameModes {
     }
 
     pub fn draw_sandbox(&self, assets: &AssetManager, ui: &UiManager, throwing: &ThrowingGameplay) {
-        // world first, so the toolbar and labels sit on top of the scene
+        // world first, toolbar and labels on top of it
         throwing.draw(assets, ui, &Progression::new());
-
-        let ground = SANDBOX_GROUND_Y;
 
         for obj in &self.sandbox_objects {
             match obj.object_type {
@@ -1316,9 +1314,6 @@ impl GameModes {
                     );
                     draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0, ui.theme.border);
                 }
-            }
-            if obj.position.y > ground + 200.0 {
-                // respawned above; nothing to do, keep the list clean below
             }
         }
 
