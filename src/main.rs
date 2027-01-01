@@ -25,6 +25,7 @@ fn window_conf() -> Conf {
 
 #[macroquad::main(window_conf)]
 async fn main() {
+    dell_thrower_2::platform::install_crash_log();
     let mut game = Game::new().await;
     game.run().await;
 }

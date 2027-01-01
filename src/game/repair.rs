@@ -41,7 +41,6 @@ enum FaultKind {
 }
 
 impl FaultKind {
-
     fn tool(self) -> ToolKind {
         match self {
             FaultKind::RamLoose | FaultKind::RamFaulty | FaultKind::RamSlotBad => ToolKind::Memory,
@@ -234,7 +233,6 @@ impl Machine {
             .iter()
             .any(|f| f.kind == FaultKind::BoardDamage && f.revealed)
     }
-
 }
 
 fn generate_machine(difficulty: u32) -> Machine {

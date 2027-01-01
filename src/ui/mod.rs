@@ -1586,7 +1586,6 @@ impl UiManager {
         );
     }
 
-
     fn draw_slider_row(
         &self,
         view: &View,

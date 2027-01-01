@@ -21,6 +21,13 @@ Runtime note: the binary links against ALSA (`libasound.so.2`).
 Install your distribution's ALSA library package if the game fails
 to start with a shared-library error.
 
+Releases (tag builds) attach a ready-to-run tarball and an AppImage
+to the GitHub release; no Rust toolchain needed for those.
+
+If the game crashes, a `crash.log` is written next to your save
+(`~/.local/share/dell-thrower-2/crash.log`) — please attach it to
+bug reports.
+
 ## Prerequisites
 
 Install the following before building:

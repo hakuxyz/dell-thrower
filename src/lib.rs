@@ -29,6 +29,7 @@ fn window_conf() -> Conf {
 
 #[cfg(target_os = "android")]
 async fn amain() {
+    platform::install_crash_log();
     let mut game = Game::new().await;
     game.run().await;
 }
