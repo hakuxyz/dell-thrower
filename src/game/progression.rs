@@ -9,7 +9,7 @@ use crate::game::garage::DellModel;
 use crate::save::SaveData;
 use crate::settings::Settings;
 use crate::ui::{
-    draw_rectangle_rounded, draw_rectangle_rounded_lines, plate, Button, UiManager, INK, PAPER,
+    draw_rectangle_rounded, draw_rectangle_rounded_lines, plate, UiManager, INK, PAPER,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -490,28 +490,68 @@ pub struct Statistics {
     pub damage_dealt: f64,
 }
 
+fn records_ui_scale() -> f32 {
+    (screen_height() / 720.0).clamp(1.0, 2.6)
+}
+
 fn records_toggle_rect(panel_w: f32, panel_h: f32) -> Rect {
+    let sc = records_ui_scale();
+    let bw = 160.0 * sc;
+    let bh = 44.0 * sc;
+    let pad = 14.0 * sc;
+    let gap = 10.0 * sc;
     let center = Vec2::new(screen_width() / 2.0, screen_height() / 2.0);
     Rect::new(
-        center.x - panel_w / 2.0 + panel_w - 190.0,
-        center.y - panel_h / 2.0 + 14.0,
-        160.0,
-        40.0,
+        center.x - panel_w / 2.0 + panel_w - pad - bw * 2.0 - gap,
+        center.y - panel_h / 2.0 + pad,
+        bw,
+        bh,
+    )
+}
+
+fn records_back_rect(panel_w: f32, panel_h: f32) -> Rect {
+    let sc = records_ui_scale();
+    let bw = 160.0 * sc;
+    let bh = 44.0 * sc;
+    let pad = 14.0 * sc;
+    let center = Vec2::new(screen_width() / 2.0, screen_height() / 2.0);
+    Rect::new(
+        center.x - panel_w / 2.0 + panel_w - pad - bw,
+        center.y - panel_h / 2.0 + pad,
+        bw,
+        bh,
     )
 }
 
 fn draw_records_toggle(ui: &UiManager, panel_w: f32, panel_h: f32, label: &str) {
+    let sc = records_ui_scale();
+    let fs = (18.0 * sc) as u16;
     let rect = records_toggle_rect(panel_w, panel_h);
     let hovered = rect.contains(mouse_pos());
-    plate(rect, 10.0, if hovered { PAPER } else { INK }, 3.0);
-    let dims = measure_text(label, ui.font("condensed-bold"), 18, 1.0);
+    plate(rect, 10.0 * sc, if hovered { PAPER } else { INK }, 3.0);
+    let dims = measure_text(label, ui.font("condensed-bold"), fs, 1.0);
     draw_text_ex(
         label,
         rect.center().x - dims.width / 2.0,
-        rect.center().y + 6.0,
+        rect.center().y + 6.0 * sc,
         TextParams {
             font: ui.font("condensed-bold"),
-            font_size: 18,
+            font_size: fs,
+            color: if hovered { INK } else { PAPER },
+            ..Default::default()
+        },
+    );
+    let back = records_back_rect(panel_w, panel_h);
+    let hovered = back.contains(mouse_pos());
+    plate(back, 10.0 * sc, if hovered { PAPER } else { INK }, 3.0);
+    let dims = measure_text("Back", ui.font("condensed-bold"), fs, 1.0);
+    draw_text_ex(
+        "Back",
+        back.center().x - dims.width / 2.0,
+        back.center().y + 6.0 * sc,
+        TextParams {
+            font: ui.font("condensed-bold"),
+            font_size: fs,
             color: if hovered { INK } else { PAPER },
             ..Default::default()
         },
@@ -809,13 +849,13 @@ impl Progression {
     }
 
     // height of the achievements list exactly as draw_achievements lays it out
-    fn achievements_content_height(&self) -> f32 {
+    fn achievements_content_height(&self, sc: f32) -> f32 {
         let categories: Vec<_> = self.achievement_list.iter().map(|a| a.category).collect();
         let mut seen = std::collections::HashSet::new();
         let unique: Vec<_> = categories.into_iter().filter(|c| seen.insert(*c)).collect();
         let mut h = 0.0;
         for category in unique {
-            h += 25.0; // category header
+            h += 25.0 * sc; // category header
             for ach in &self.achievement_list {
                 if ach.category != category {
                     continue;
@@ -914,14 +954,26 @@ impl Progression {
     }
 
     pub fn update_achievements(&mut self, dt: f32, settings: &Settings) {
-        let panel_h = 650.0_f32.min(screen_height() - 40.0);
-        let rect = records_toggle_rect(800.0, panel_h);
+        let sc = records_ui_scale();
+        let panel_w = (800.0 * sc).min(screen_width() - 24.0);
+        let panel_h = (650.0 * sc).min(screen_height() - 24.0);
+        let rect = records_toggle_rect(panel_w, panel_h);
         if rect.contains(mouse_pos()) && is_mouse_button_released(MouseButton::Left) {
             self.show_statistics = true;
             self.scroll_offset = 0.0;
             return;
         }
-        self.handle_records_scroll(dt, self.achievements_content_height(), panel_h, 105.0);
+        let back = records_back_rect(panel_w, panel_h);
+        if back.contains(mouse_pos()) && is_mouse_button_released(MouseButton::Left) {
+            self.show_achievements = false;
+            return;
+        }
+        self.handle_records_scroll(
+            dt,
+            self.achievements_content_height(sc),
+            panel_h,
+            105.0 * sc,
+        );
         if settings.controls.menu_key.pressed() {
             self.show_achievements = false;
         }
@@ -932,15 +984,22 @@ impl Progression {
     }
 
     pub fn update_statistics(&mut self, dt: f32, settings: &Settings) {
-        let panel_h = 650.0_f32.min(screen_height() - 40.0);
-        let rect = records_toggle_rect(600.0, panel_h);
+        let sc = records_ui_scale();
+        let panel_w = (600.0 * sc).min(screen_width() - 24.0);
+        let panel_h = (650.0 * sc).min(screen_height() - 24.0);
+        let rect = records_toggle_rect(panel_w, panel_h);
         if rect.contains(mouse_pos()) && is_mouse_button_released(MouseButton::Left) {
             self.show_achievements = true;
             self.scroll_offset = 0.0;
             return;
         }
-        let content_h = self.statistics_rows().len() as f32 * 40.0;
-        self.handle_records_scroll(dt, content_h, panel_h, 100.0);
+        let back = records_back_rect(panel_w, panel_h);
+        if back.contains(mouse_pos()) && is_mouse_button_released(MouseButton::Left) {
+            self.show_statistics = false;
+            return;
+        }
+        let content_h = self.statistics_rows().len() as f32 * 40.0 * sc;
+        self.handle_records_scroll(dt, content_h, panel_h, 100.0 * sc);
         if settings.controls.menu_key.pressed() {
             self.show_statistics = false;
         }
@@ -951,9 +1010,10 @@ impl Progression {
     }
 
     pub fn draw_achievements(&self, _assets: &AssetManager, ui: &UiManager) {
+        let sc = (screen_height() / 720.0).clamp(1.0, 2.6);
         let center = Vec2::new(screen_width() / 2.0, screen_height() / 2.0);
-        let panel_w = 800.0_f32.min(screen_width() - 40.0);
-        let panel_h = 650.0_f32.min(screen_height() - 40.0);
+        let panel_w = (800.0 * sc).min(screen_width() - 24.0);
+        let panel_h = (650.0 * sc).min(screen_height() - 24.0);
         let x = center.x - panel_w / 2.0;
         let y = center.y - panel_h / 2.0;
 
@@ -972,14 +1032,13 @@ impl Progression {
         );
 
         let title = "ACHIEVEMENTS";
-        let title_dims = measure_text(title, ui.font("bold"), 32, 1.0);
         draw_text_ex(
             title,
-            x + panel_w / 2.0 - title_dims.width / 2.0,
-            y + 50.0,
+            x + 30.0 * sc,
+            y + 50.0 * sc,
             TextParams {
                 font: ui.font("bold"),
-                font_size: 32,
+                font_size: (32.0 * sc) as u16,
                 color: ui.theme.primary,
                 ..Default::default()
             },
@@ -990,14 +1049,13 @@ impl Progression {
         let unlocked_count = self.achievements.values().filter(|a| a.unlocked).count();
         let total_count = self.achievements.len();
         let progress_text = format!("{}/{} UNLOCKED", unlocked_count, total_count);
-        let progress_dims = measure_text(&progress_text, ui.font("regular"), 16, 1.0);
         draw_text_ex(
             &progress_text,
-            x + panel_w / 2.0 - progress_dims.width / 2.0,
-            y + 85.0,
+            x + 30.0 * sc,
+            y + 82.0 * sc,
             TextParams {
                 font: ui.font("regular"),
-                font_size: 16,
+                font_size: (16.0 * sc) as u16,
                 color: ui.theme.text_secondary,
                 ..Default::default()
             },
@@ -1008,8 +1066,8 @@ impl Progression {
         let unique_categories: Vec<_> =
             categories.into_iter().filter(|c| seen.insert(*c)).collect();
 
-        let clip_top = y + 105.0;
-        let clip_bottom = y + panel_h - 16.0;
+        let clip_top = y + 105.0 * sc;
+        let clip_bottom = y + panel_h - 16.0 * sc;
         let mut draw_y = clip_top - self.scroll_offset;
         for category in unique_categories {
             // skip categories whose entries are all hidden/locked
@@ -1026,20 +1084,20 @@ impl Progression {
                 continue;
             }
             let cat_name = format!("{:?}", category).to_uppercase();
-            if draw_y + 20.0 >= clip_top && draw_y <= clip_bottom {
+            if draw_y + 20.0 * sc >= clip_top && draw_y <= clip_bottom {
                 draw_text_ex(
                     &cat_name,
-                    x + 30.0,
+                    x + 30.0 * sc,
                     draw_y,
                     TextParams {
                         font: ui.font("bold"),
-                        font_size: 16,
+                        font_size: (16.0 * sc) as u16,
                         color: ui.theme.primary,
                         ..Default::default()
                     },
                 );
             }
-            draw_y += 25.0;
+            draw_y += 25.0 * sc;
 
             for ach in &self.achievement_list {
                 if ach.category != category {
@@ -1059,7 +1117,7 @@ impl Progression {
                 // a row whose top crossed the header line is skipped whole:
                 // no scissor rect in this immediate-mode ui, so no overlap.
                 if draw_y < clip_top || draw_y > clip_bottom {
-                    draw_y += 60.0;
+                    draw_y += 60.0 * sc;
                     continue;
                 }
 
@@ -1072,13 +1130,13 @@ impl Progression {
                     ui.theme.surface
                 };
                 draw_rectangle_rounded(
-                    Rect::new(x + 30.0, draw_y, panel_w - 60.0, 55.0),
+                    Rect::new(x + 30.0 * sc, draw_y, panel_w - 60.0 * sc, 55.0 * sc),
                     0.2,
                     10,
                     bg_color,
                 );
                 draw_rectangle_rounded_lines(
-                    Rect::new(x + 30.0, draw_y, panel_w - 60.0, 55.0),
+                    Rect::new(x + 30.0 * sc, draw_y, panel_w - 60.0 * sc, 55.0 * sc),
                     0.2,
                     10,
                     1.0,
@@ -1096,11 +1154,11 @@ impl Progression {
                 };
                 draw_text_ex(
                     ach.icon,
-                    x + 40.0,
-                    draw_y + 30.0,
+                    x + 40.0 * sc,
+                    draw_y + 30.0 * sc,
                     TextParams {
                         font: ui.font("regular"),
-                        font_size: 24,
+                        font_size: (24.0 * sc) as u16,
                         color: icon_color,
                         ..Default::default()
                     },
@@ -1113,11 +1171,11 @@ impl Progression {
                 };
                 draw_text_ex(
                     ach.name,
-                    x + 80.0,
-                    draw_y + 22.0,
+                    x + 80.0 * sc,
+                    draw_y + 22.0 * sc,
                     TextParams {
                         font: ui.font("bold"),
-                        font_size: 16,
+                        font_size: (16.0 * sc) as u16,
                         color: name_color,
                         ..Default::default()
                     },
@@ -1130,11 +1188,11 @@ impl Progression {
                 };
                 draw_text_ex(
                     ach.description,
-                    x + 80.0,
-                    draw_y + 42.0,
+                    x + 80.0 * sc,
+                    draw_y + 42.0 * sc,
                     TextParams {
                         font: ui.font("regular"),
-                        font_size: 12,
+                        font_size: (12.0 * sc) as u16,
                         color: desc_color,
                         ..Default::default()
                     },
@@ -1144,11 +1202,11 @@ impl Progression {
                     let prog_text = format!("{:.0}%", progress.progress * 100.0);
                     draw_text_ex(
                         &prog_text,
-                        x + panel_w - 100.0,
-                        draw_y + 30.0,
+                        x + panel_w - 100.0 * sc,
+                        draw_y + 30.0 * sc,
                         TextParams {
                             font: ui.font("bold"),
-                            font_size: 16,
+                            font_size: (16.0 * sc) as u16,
                             color: ui.theme.warning,
                             ..Default::default()
                         },
@@ -1156,27 +1214,28 @@ impl Progression {
                 } else if unlocked {
                     draw_text_ex(
                         "UNLOCKED",
-                        x + panel_w - 130.0,
-                        draw_y + 30.0,
+                        x + panel_w - 130.0 * sc,
+                        draw_y + 30.0 * sc,
                         TextParams {
                             font: ui.font("bold"),
-                            font_size: 14,
+                            font_size: (14.0 * sc) as u16,
                             color: INK,
                             ..Default::default()
                         },
                     );
                 }
 
-                draw_y += 60.0;
+                draw_y += 60.0 * sc;
             }
-            draw_y += 10.0;
+            draw_y += 10.0 * sc;
         }
     }
 
     pub fn draw_statistics(&self, _assets: &AssetManager, ui: &UiManager) {
+        let sc = (screen_height() / 720.0).clamp(1.0, 2.6);
         let center = Vec2::new(screen_width() / 2.0, screen_height() / 2.0);
-        let panel_w = 600.0_f32.min(screen_width() - 40.0);
-        let panel_h = 650.0_f32.min(screen_height() - 40.0);
+        let panel_w = (600.0 * sc).min(screen_width() - 24.0);
+        let panel_h = (650.0 * sc).min(screen_height() - 24.0);
         let x = center.x - panel_w / 2.0;
         let y = center.y - panel_h / 2.0;
 
@@ -1195,14 +1254,13 @@ impl Progression {
         );
 
         let title = "STATISTICS";
-        let title_dims = measure_text(title, ui.font("bold"), 32, 1.0);
         draw_text_ex(
             title,
-            x + panel_w / 2.0 - title_dims.width / 2.0,
-            y + 50.0,
+            x + 30.0 * sc,
+            y + 50.0 * sc,
             TextParams {
                 font: ui.font("bold"),
-                font_size: 32,
+                font_size: (32.0 * sc) as u16,
                 color: ui.theme.primary,
                 ..Default::default()
             },
@@ -1211,35 +1269,35 @@ impl Progression {
         draw_records_toggle(ui, panel_w, panel_h, "Achievements");
 
         let stats = self.statistics_rows();
-        let clip_top = y + 100.0;
-        let clip_bottom = y + panel_h - 16.0;
+        let clip_top = y + 100.0 * sc;
+        let clip_bottom = y + panel_h - 16.0 * sc;
 
         for (i, (label, value)) in stats.iter().enumerate() {
-            let row_y = clip_top - self.scroll_offset + i as f32 * 40.0;
+            let row_y = clip_top - self.scroll_offset + i as f32 * 40.0 * sc;
             if row_y < clip_top || row_y > clip_bottom {
                 continue;
             }
-            let _label_dims = measure_text(label, ui.font("regular"), 18, 1.0);
+            let _label_dims = measure_text(label, ui.font("regular"), (18.0 * sc) as u16, 1.0);
             draw_text_ex(
                 label,
-                x + 40.0,
-                row_y + 22.0,
+                x + 40.0 * sc,
+                row_y + 22.0 * sc,
                 TextParams {
                     font: ui.font("regular"),
-                    font_size: 18,
+                    font_size: (18.0 * sc) as u16,
                     color: ui.theme.text_secondary,
                     ..Default::default()
                 },
             );
 
-            let value_dims = measure_text(value, ui.font("bold"), 18, 1.0);
+            let value_dims = measure_text(value, ui.font("bold"), (18.0 * sc) as u16, 1.0);
             draw_text_ex(
                 value,
-                x + panel_w - 40.0 - value_dims.width,
-                row_y + 22.0,
+                x + panel_w - 40.0 * sc - value_dims.width,
+                row_y + 22.0 * sc,
                 TextParams {
                     font: ui.font("bold"),
-                    font_size: 18,
+                    font_size: (18.0 * sc) as u16,
                     color: ui.theme.primary,
                     ..Default::default()
                 },
@@ -1247,10 +1305,10 @@ impl Progression {
 
             if i < stats.len() - 1 {
                 draw_line(
-                    x + 40.0,
-                    row_y + 35.0,
-                    x + panel_w - 40.0,
-                    row_y + 35.0,
+                    x + 40.0 * sc,
+                    row_y + 35.0 * sc,
+                    x + panel_w - 40.0 * sc,
+                    row_y + 35.0 * sc,
                     1.0,
                     ui.theme.border,
                 );
@@ -1499,7 +1557,7 @@ mod tests {
     #[test]
     fn achievements_content_height_matches_visible_rows() {
         let prog = Progression::new();
-        let h = prog.achievements_content_height();
+        let h = prog.achievements_content_height(1.0);
         // 11 visible achievements + 6 category headers/gaps, all positive
         assert!(h > 11.0 * 60.0);
         assert_eq!(prog.statistics_rows().len(), 19);

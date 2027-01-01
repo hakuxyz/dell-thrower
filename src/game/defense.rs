@@ -9,7 +9,7 @@ use crate::audio::AudioManager;
 use crate::game::garage::DellModel;
 use crate::game::progression::Progression;
 use crate::settings::Settings;
-use crate::ui::{plate, Button, UiManager, INK, PAPER, SODIUM};
+use crate::ui::{Button, UiManager, PAPER, SODIUM};
 
 const CORE_HP_MAX: i32 = 20;
 const START_WALLET: u64 = 180;
@@ -644,6 +644,7 @@ impl DefenseMode {
         progression: &mut Progression,
         audio: &mut AudioManager,
         settings: &Settings,
+        _touch: &crate::input::TouchUi,
     ) {
         self.layout_buttons();
         if self.message_timer > 0.0 {
@@ -1017,7 +1018,7 @@ impl DefenseMode {
     }
 
     pub fn draw(&self, assets: &AssetManager, ui: &UiManager) {
-        use crate::ui::{plate, INK, PANEL, PAPER, SODIUM};
+        use crate::ui::{plate, INK, PAPER, SODIUM};
         let w = screen_width();
         let h = screen_height();
         draw_rectangle(0.0, 0.0, w, h, ui.theme.background);

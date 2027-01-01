@@ -41,19 +41,6 @@ enum FaultKind {
 }
 
 impl FaultKind {
-    fn repairable(self) -> bool {
-        self != FaultKind::BoardDamage
-    }
-
-    fn needs_part(self) -> bool {
-        matches!(
-            self,
-            FaultKind::RamFaulty
-                | FaultKind::DriveFailed
-                | FaultKind::FanFailed
-                | FaultKind::PsuFailed
-        )
-    }
 
     fn tool(self) -> ToolKind {
         match self {
@@ -248,9 +235,6 @@ impl Machine {
             .any(|f| f.kind == FaultKind::BoardDamage && f.revealed)
     }
 
-    fn unfixed_count(&self) -> usize {
-        self.faults.iter().filter(|f| !f.fixed).count()
-    }
 }
 
 fn generate_machine(difficulty: u32) -> Machine {
@@ -910,6 +894,7 @@ impl RepairDells {
         progression: &mut Progression,
         audio: &mut AudioManager,
         settings: &Settings,
+        _touch: &crate::input::TouchUi,
     ) {
         self.layout_buttons();
         if self.message_timer > 0.0 {

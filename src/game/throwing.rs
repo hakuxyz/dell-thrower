@@ -46,6 +46,11 @@ pub struct ThrowingGameplay {
     upgrade_notification: Option<(String, f32)>,
     next_milestone_m: f32,
     milestone_toast: Option<(f32, f32)>,
+    touch_primary_down: bool,
+    touch_primary_released: bool,
+    touch_primary_pressed: bool,
+    touch_aim_x: f32,
+    touch_aim_active: bool,
     release_heavy: bool,
     release_sound_played: bool,
     pub dell_model: DellModel,
@@ -62,7 +67,18 @@ pub struct ThrowingGameplay {
     eq_trackpad: bool,
     eq_gpu: bool,
     eq_ram: bool,
+    // endless score-attack run state
+    pub endless: bool,
+    pub run_throws: u32,
+    pub run_distance_m: f64,
+    pub run_best_combo: u32,
+    pub target_m: f32,
+    pub target_flash: f32,
+    // sandbox toolbar sets this so button clicks do not also charge a throw
+    pub input_blocked: bool,
 }
+
+pub const SANDBOX_GROUND_Y: f32 = 550.0;
 
 impl ThrowingGameplay {
     pub fn new() -> Self {
@@ -98,6 +114,11 @@ impl ThrowingGameplay {
             upgrade_notification: None,
             next_milestone_m: MILESTONE_STEP_M,
             milestone_toast: None,
+            touch_primary_down: false,
+            touch_primary_released: false,
+            touch_primary_pressed: false,
+            touch_aim_x: 0.0,
+            touch_aim_active: false,
             release_heavy: false,
             release_sound_played: false,
             dell_model: DellModel::Classic,
@@ -114,6 +135,13 @@ impl ThrowingGameplay {
             eq_trackpad: false,
             eq_gpu: false,
             eq_ram: false,
+            endless: false,
+            run_throws: 0,
+            run_distance_m: 0.0,
+            run_best_combo: 0,
+            target_m: 50.0,
+            target_flash: 0.0,
+            input_blocked: false,
         }
     }
 
@@ -165,11 +193,20 @@ impl ThrowingGameplay {
         self.midair_charges = 0;
         self.gliding = false;
         self.camera_zoom = 1.0;
+        self.endless = false;
+        self.run_throws = 0;
+        self.run_distance_m = 0.0;
+        self.run_best_combo = 0;
+        self.target_m = 50.0;
+        self.target_flash = 0.0;
+        self.input_blocked = false;
     }
 
     pub fn reset_for_endless(&mut self) {
         self.reset_for_story();
-        self.combo = 0;
+        self.endless = true;
+        // first target is reachable for a fresh arm; it escalates per throw
+        self.target_m = 45.0;
     }
 
     pub fn update(
@@ -178,6 +215,7 @@ impl ThrowingGameplay {
         progression: &mut Progression,
         audio: &mut AudioManager,
         settings: &Settings,
+        touch: &crate::input::TouchUi,
     ) {
         if self.paused {
             self.pause_button.rect = Rect::new(screen_width() - 80.0, 64.0, 56.0, 44.0);
@@ -200,7 +238,10 @@ impl ThrowingGameplay {
                 self.return_to_menu = true;
                 return;
             }
-            if self.pause_button.update(dt, mouse) || self.resume_button.update(dt, mouse) {
+            if self.pause_button.update(dt, mouse)
+                || self.resume_button.update(dt, mouse)
+                || touch.pause().pressed()
+            {
                 self.paused = false;
             }
             if self.quit_button.update(dt, mouse) {
@@ -211,6 +252,12 @@ impl ThrowingGameplay {
         }
 
         self.pause_button.rect = Rect::new(screen_width() - 80.0, 64.0, 56.0, 44.0);
+        self.touch_primary_down = touch.primary().down;
+        self.touch_primary_released = touch.primary().released;
+        self.touch_primary_pressed = touch.primary().pressed;
+        let stick = touch.aim_stick();
+        self.touch_aim_active = stick.active;
+        self.touch_aim_x = stick.delta.x;
         self.reduced_motion = settings.reduced_motion();
         self.shake_enabled = settings.screen_shake_enabled();
         self.time += dt;
@@ -263,13 +310,18 @@ impl ThrowingGameplay {
                 self.milestone_toast = None;
             }
         }
+        if self.target_flash > 0.0 {
+            self.target_flash = (self.target_flash - dt).max(0.0);
+        }
 
         // on the result plate, ESC and Enter just close it. the throw key
         // cannot be allowed to also start the next charge (see dismiss_result).
         if self.phase == ThrowPhase::Result
             && (settings.controls.menu_key.pressed()
                 || is_key_pressed(KeyCode::Enter)
-                || is_key_pressed(KeyCode::KpEnter))
+                || is_key_pressed(KeyCode::KpEnter)
+                || touch.primary().pressed()
+                || touch.has_tap())
         {
             self.dismiss_result(settings);
             return;
@@ -280,6 +332,7 @@ impl ThrowingGameplay {
         if self.pause_button.update(dt, Vec2::from(mouse_position()))
             || settings.controls.pause_key.pressed()
             || settings.controls.menu_key.pressed()
+            || touch.pause().pressed()
         {
             self.paused = true;
             return;
@@ -303,32 +356,39 @@ impl ThrowingGameplay {
     }
 
     fn update_aiming(&mut self, _dt: f32, settings: &Settings, audio: &mut AudioManager) {
-        let mouse = self.world_mouse();
-        let dx = mouse.x - self.start_pos.x;
-        let dy = mouse.y - self.start_pos.y;
-        let raw = dy.atan2(dx);
-        let sens = settings.controls.mouse_sensitivity;
-        // trackpad enhancer calms the gain; keyboard rig smooths the chase
-        let gain = if self.eq_trackpad {
-            1.0 + (sens - 1.0) * 0.5
+        if self.touch_aim_active {
+            // touch stick aims directly; no mouse chase fighting the finger
+            self.aim_angle = (self.aim_angle + self.touch_aim_x * 0.04).clamp(-1.4, -0.1);
         } else {
-            sens
-        };
-        let target = (-0.7 + (raw + 0.7) * gain).clamp(-1.4, -0.1);
-        if self.eq_keyboard {
-            self.aim_angle += (target - self.aim_angle) * 0.35;
-        } else {
-            self.aim_angle = target;
+            let mouse = self.world_mouse();
+            let dx = mouse.x - self.start_pos.x;
+            let dy = mouse.y - self.start_pos.y;
+            let raw = dy.atan2(dx);
+            let sens = settings.controls.mouse_sensitivity;
+            // trackpad enhancer calms the gain; keyboard rig smooths the chase
+            let gain = if self.eq_trackpad {
+                1.0 + (sens - 1.0) * 0.5
+            } else {
+                sens
+            };
+            let target = (-0.7 + (raw + 0.7) * gain).clamp(-1.4, -0.1);
+            if self.eq_keyboard {
+                self.aim_angle += (target - self.aim_angle) * 0.35;
+            } else {
+                self.aim_angle = target;
+            }
         }
 
+        let throw_down =
+            !self.input_blocked && (settings.controls.throw_key.down() || self.touch_primary_down);
         if self.await_throw_release {
-            if settings.controls.throw_key.down() {
+            if throw_down {
                 return;
             }
             self.await_throw_release = false;
         }
 
-        if settings.controls.throw_key.down() {
+        if throw_down {
             self.phase = ThrowPhase::Charging;
             self.charge_time = 0.0;
             audio.play_sound("menu_select");
@@ -339,6 +399,9 @@ impl ThrowingGameplay {
         self.charge_time += dt * self.config.charge_rate;
         self.charge = (self.charge_time / self.config.max_charge_time).min(1.0);
 
+        if self.touch_aim_active {
+            self.aim_angle = (self.aim_angle + self.touch_aim_x * 0.04).clamp(-1.4, -0.1);
+        }
         let mouse = self.world_mouse();
         let dx = mouse.x - self.start_pos.x;
         let dy = mouse.y - self.start_pos.y;
@@ -481,11 +544,9 @@ impl ThrowingGameplay {
             let result = calculate_throw_result(&proj, &self.config, charge_ratio);
 
             let mut bolts_earned = result.score;
-            let mut score_multiplier = 1.0;
 
             if result.critical {
                 bolts_earned = (bolts_earned as f32 * 2.0) as u64;
-                score_multiplier *= 2.0;
                 audio.play_sound("success_chime");
                 self.trigger_screen_shake(0.5);
                 self.upgrade_notification = Some(("CRITICAL IMPACT!".to_string(), 2.0));
@@ -493,7 +554,6 @@ impl ThrowingGameplay {
 
             if result.perfect {
                 bolts_earned = (bolts_earned as f32 * 1.5) as u64;
-                score_multiplier *= 1.5;
                 self.upgrade_notification = Some(("PERFECT THROW!".to_string(), 2.0));
                 if !settings.reduced_motion() {
                     self.freeze_timer = 0.08;
@@ -505,6 +565,24 @@ impl ThrowingGameplay {
             bolts_earned = (bolts_earned as f32 * (1.0 + combo_bonus)) as u64;
             if self.eq_ram {
                 bolts_earned = (bolts_earned as f32 * 1.1) as u64;
+            }
+
+            if self.endless {
+                let dm = proj.distance_metres();
+                self.run_throws += 1;
+                self.run_distance_m += dm as f64;
+                self.run_best_combo = self.run_best_combo.max(self.combo);
+                if dm >= self.target_m {
+                    let bonus = (30.0 + self.target_m * 0.6) as u64;
+                    bolts_earned += bonus;
+                    self.target_flash = 2.0;
+                    self.upgrade_notification = Some((
+                        format!("TARGET {:.0} m HIT  +{bonus} bolts", self.target_m),
+                        2.4,
+                    ));
+                }
+                // escalating targets: +15 m every throw, capped past the horizon
+                self.target_m = (self.target_m + 15.0).min(600.0);
             }
 
             progression.add_currency(bolts_earned);
@@ -540,13 +618,15 @@ impl ThrowingGameplay {
         // the click (or space) that closed the plate is usually still held.
         // aiming must wait for a real release and a fresh press, otherwise
         // one click dismisses the result and instantly charges the next throw.
-        self.await_throw_release = settings.controls.throw_key.down();
+        self.await_throw_release = settings.controls.throw_key.down() || self.touch_primary_down;
     }
 
+    #[allow(dead_code)] // test accessor
     pub(crate) fn phase(&self) -> ThrowPhase {
         self.phase
     }
 
+    #[allow(dead_code)] // test accessor
     pub(crate) fn awaiting_release(&self) -> bool {
         self.await_throw_release
     }
@@ -654,8 +734,9 @@ impl ThrowingGameplay {
         let left = cam.target.x - view_w / 2.0;
         if let Some(tex) = assets.art("bg_throw_carpark") {
             // anchor the painted horizon (76.4% of the image) to the physics ground
-            let tile_h = view_h;
-            let tile_w = tile_h * (tex.width() / tex.height());
+            let aspect = tex.width() / tex.height();
+            let tile_h = view_h.max(view_w / aspect);
+            let tile_w = tile_h * aspect;
             let y = self.ground_y - tile_h * 0.764;
             let par = (self.camera_offset.x * 0.25) % tile_w;
             let mut x = left - par - tile_w;
@@ -740,6 +821,40 @@ impl ThrowingGameplay {
                     },
                 );
                 m += MILESTONE_STEP_M;
+            }
+        }
+        // endless run target beacon
+        if self.endless {
+            let tx = self.start_pos.x + self.target_m * PX_PER_METER;
+            if tx > left - 100.0 && tx < left + view_w + 100.0 {
+                let pulse = 1.0 + (self.time * 4.0).sin() * 0.12 + self.target_flash * 0.25;
+                let col = Color::new(0.25, 0.95, 1.0, 0.9);
+                draw_rectangle(
+                    tx - 3.0,
+                    self.ground_y - 150.0 * pulse,
+                    6.0,
+                    150.0 * pulse,
+                    col,
+                );
+                draw_triangle(
+                    vec2(tx + 3.0, self.ground_y - 150.0 * pulse),
+                    vec2(tx + 46.0, self.ground_y - 136.0 * pulse),
+                    vec2(tx + 3.0, self.ground_y - 122.0 * pulse),
+                    col,
+                );
+                let label = format!("TARGET {:.0} m", self.target_m);
+                let d = measure_text(&label, _ui.font("condensed-bold"), 22, 1.0);
+                draw_text_ex(
+                    &label,
+                    tx - d.width / 2.0,
+                    self.ground_y - 162.0 * pulse,
+                    TextParams {
+                        font: _ui.font("condensed-bold"),
+                        font_size: 22,
+                        color: PAPER,
+                        ..Default::default()
+                    },
+                );
             }
         }
         // previous throwers' problems, lying around as scenery
@@ -938,6 +1053,59 @@ impl ThrowingGameplay {
                     font: ui.font("condensed-bold"),
                     font_size: 24,
                     color: Color::new(SODIUM.r, SODIUM.g, SODIUM.b, alpha),
+                    ..Default::default()
+                },
+            );
+        }
+
+        if self.endless {
+            let pw = 380.0_f32;
+            let ph = 62.0_f32;
+            let px = screen_width() / 2.0 - pw / 2.0;
+            let py = 14.0;
+            plate(Rect::new(px, py, pw, ph), 12.0, INK, 3.0);
+            let title = "ENDLESS RUN";
+            let _td = measure_text(title, ui.font("condensed-bold"), 16, 1.0);
+            draw_text_ex(
+                title,
+                px + 16.0,
+                py + 22.0,
+                TextParams {
+                    font: ui.font("condensed-bold"),
+                    font_size: 16,
+                    color: ui.theme.primary,
+                    ..Default::default()
+                },
+            );
+            let body = format!(
+                "{:.0} m  ·  {} throws  ·  best x{}",
+                self.run_distance_m, self.run_throws, self.run_best_combo
+            );
+            draw_text_ex(
+                &body,
+                px + 16.0,
+                py + 48.0,
+                TextParams {
+                    font: ui.font("condensed-bold"),
+                    font_size: 22,
+                    color: PAPER,
+                    ..Default::default()
+                },
+            );
+            let t = format!("NEXT {:.0} m", self.target_m);
+            let tdim = measure_text(&t, ui.font("condensed-bold"), 18, 1.0);
+            draw_text_ex(
+                &t,
+                px + pw - 16.0 - tdim.width,
+                py + 40.0,
+                TextParams {
+                    font: ui.font("condensed-bold"),
+                    font_size: 18,
+                    color: if self.target_flash > 0.0 {
+                        SODIUM
+                    } else {
+                        ui.theme.text_secondary
+                    },
                     ..Default::default()
                 },
             );

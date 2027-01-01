@@ -786,11 +786,11 @@ impl TerminalState {
     }
 
     fn cache_path() -> Option<std::path::PathBuf> {
-        dirs::data_dir().map(|d| {
-            d.join("dell-thrower-2")
+        Some(
+            crate::platform::data_dir()
                 .join("zeta-cache")
-                .join("index.lua")
-        })
+                .join("index.lua"),
+        )
     }
 
     fn cache_is_fresh(path: &std::path::Path) -> bool {
@@ -833,12 +833,9 @@ impl TerminalState {
         let (tx, rx) = std::sync::mpsc::channel();
         self.rx = Some(rx);
         std::thread::spawn(move || {
-            let out = std::process::Command::new("curl")
-                .args(["-fsSL", "--max-time", "20", ZETA_INDEX_URL])
-                .output();
+            let out = crate::net::http_get_text(ZETA_INDEX_URL, 20);
             let msg = match out {
-                Ok(o) if o.status.success() => {
-                    let text = String::from_utf8_lossy(&o.stdout).into_owned();
+                Ok(text) => {
                     if let Some(path) = TerminalState::cache_path() {
                         if let Some(parent) = path.parent() {
                             let _ = std::fs::create_dir_all(parent);
@@ -847,7 +844,7 @@ impl TerminalState {
                     }
                     ZetaMsg::Index(Ok(text))
                 }
-                _ => ZetaMsg::Index(Err("curl failed or timed out".to_string())),
+                _ => ZetaMsg::Index(Err("index fetch failed or timed out".to_string())),
             };
             let _ = tx.send(msg);
         });
@@ -863,28 +860,12 @@ impl TerminalState {
                 "https://raw.githubusercontent.com/gretagen/zeta-index/refs/heads/main/packages/{name_owned}/package.lua"
             );
             let mut size = 0u64;
-            if let Ok(out) = std::process::Command::new("curl")
-                .args(["-fsSL", "--max-time", "15", &pkg_url])
-                .output()
-            {
-                let text = String::from_utf8_lossy(&out.stdout);
+            if let Ok(text) = crate::net::http_get_text(&pkg_url, 15) {
                 if let Some(pos) = text.find("url") {
                     if let Some(q1) = text[pos..].find('"') {
                         if let Some(q2) = text[pos + q1 + 1..].find('"') {
                             let url = &text[pos + q1 + 1..pos + q1 + 1 + q2];
-                            if let Ok(head) = std::process::Command::new("curl")
-                                .args(["-sSI", "-L", "--max-time", "15", url])
-                                .output()
-                            {
-                                let h = String::from_utf8_lossy(&head.stdout).to_lowercase();
-                                for line in h.lines() {
-                                    if let Some(v) = line.strip_prefix("content-length:") {
-                                        if let Ok(n) = v.trim().parse::<u64>() {
-                                            size = n;
-                                        }
-                                    }
-                                }
-                            }
+                            size = crate::net::http_head_content_length(url, 15).unwrap_or(0);
                         }
                     }
                 }
@@ -2043,7 +2024,6 @@ fn format_date_now() -> String {
 
 struct ConfigOption {
     label: String,
-    description: String,
     value: String,
     options: Vec<String>,
     selected: usize,
@@ -2202,7 +2182,6 @@ impl InstallationMission {
         let config_options = vec![
             ConfigOption {
                 label: "Hostname".to_string(),
-                description: "System hostname".to_string(),
                 value: "haliade".to_string(),
                 options: vec![
                     "haliade".to_string(),
@@ -2213,14 +2192,12 @@ impl InstallationMission {
             },
             ConfigOption {
                 label: "Timezone".to_string(),
-                description: "System timezone".to_string(),
                 value: "UTC".to_string(),
                 options: TIMEZONES.iter().map(|s| s.to_string()).collect(),
                 selected: 0,
             },
             ConfigOption {
                 label: "Init System".to_string(),
-                description: "Init system to use".to_string(),
                 value: "openrc".to_string(),
                 options: vec![
                     "openrc".to_string(),
@@ -2233,14 +2210,12 @@ impl InstallationMission {
             },
             ConfigOption {
                 label: "Bootloader".to_string(),
-                description: "Bootloader configuration".to_string(),
                 value: "limine".to_string(),
                 options: vec!["limine".to_string(), "grub".to_string()],
                 selected: 0,
             },
             ConfigOption {
                 label: "Packages".to_string(),
-                description: "Base packages to install".to_string(),
                 value: "minimal".to_string(),
                 options: vec![
                     "minimal".to_string(),

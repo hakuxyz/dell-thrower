@@ -70,7 +70,11 @@ impl View {
     pub fn new(ui_scale: f32) -> Self {
         let fit = (screen_width() / 1280.0).min(screen_height() / 720.0);
         let max_scale = screen_height() / 480.0;
-        let s = (fit * ui_scale).min(max_scale).max(0.05);
+        let mut s = (fit * ui_scale).min(max_scale).max(0.05);
+        if crate::platform::is_android() {
+            // phones report high px density; bump a bit for finger/readability
+            s = (s * 1.12).min(max_scale);
+        }
         Self {
             s,
             w: screen_width() / s,
@@ -769,6 +773,17 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> Color {
     Color::new(r + m, g + m, b + m, 1.0)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SyncAction {
+    ExportSave,
+    ImportSave,
+    ConnectAccount,
+    DisconnectAccount,
+    SyncNow,
+    ResolveKeepLocal,
+    ResolveKeepRemote,
+}
+
 pub struct UiManager {
     pub theme: Theme,
     pub fonts: HashMap<String, Font>,
@@ -794,10 +809,16 @@ pub struct UiManager {
     picker_texture: Option<Texture2D>,
     picker_texture_hue: f32,
     slider_dragging: Option<Rect>,
+    sync_action: Option<SyncAction>,
+    pub sync_status: String,
+    pub sync_message: String,
+    pub sync_last: String,
+    pub sync_account: String,
+    pub sync_conflict: bool,
 }
 
 #[derive(Debug, Clone)]
-struct Tooltip {
+pub struct Tooltip {
     text: String,
     pos: Vec2,
     timer: f32,
@@ -868,6 +889,12 @@ impl UiManager {
             picker_texture: None,
             picker_texture_hue: -1.0,
             slider_dragging: None,
+            sync_action: None,
+            sync_status: "Not connected".to_string(),
+            sync_message: "Local save only.".to_string(),
+            sync_last: "never".to_string(),
+            sync_account: "none".to_string(),
+            sync_conflict: false,
         }
     }
 
@@ -889,12 +916,43 @@ impl UiManager {
         View::new(settings.ui_scale() * if settings.larger_text() { 1.2 } else { 1.0 })
     }
 
-    fn back_rect() -> Rect {
-        Rect::new(1092.0, 32.0, 140.0, 52.0)
+    fn settings_narrow(view: &View) -> bool {
+        view.w < 980.0
     }
 
-    fn rail_row_rect(i: usize) -> Rect {
-        Rect::new(48.0, 112.0 + i as f32 * 68.0, 240.0, 56.0)
+    fn back_rect(view: &View) -> Rect {
+        if Self::settings_narrow(view) {
+            Rect::new(view.w - 152.0, 16.0, 136.0, 52.0)
+        } else {
+            Rect::new(1092.0, 32.0, 140.0, 52.0)
+        }
+    }
+
+    fn rail_row_rect(view: &View, i: usize) -> Rect {
+        if Self::settings_narrow(view) {
+            let cols = 3usize;
+            let gap = 8.0;
+            let w = ((view.w - 32.0 - gap * (cols as f32 - 1.0)) / cols as f32).max(90.0);
+            let col = (i % cols) as f32;
+            let row = (i / cols) as f32;
+            Rect::new(16.0 + col * (w + gap), 92.0 + row * 52.0, w, 44.0)
+        } else {
+            Rect::new(48.0, 112.0 + i as f32 * 68.0, 240.0, 56.0)
+        }
+    }
+
+    fn settings_content_rect(view: &View) -> Rect {
+        if Self::settings_narrow(view) {
+            let top = 92.0 + 2.0 * 52.0 + 16.0;
+            Rect::new(
+                16.0,
+                top,
+                (view.w - 32.0).max(200.0),
+                (view.h - top - 16.0).max(200.0),
+            )
+        } else {
+            Rect::new(312.0, 112.0, 544.0, 560.0)
+        }
     }
 
     fn binding_ref<'a>(settings: &'a Settings, idx: usize) -> &'a crate::settings::KeyBinding {
@@ -1150,19 +1208,26 @@ impl UiManager {
             return;
         }
 
+        let view = Self::settings_view(settings);
         if settings.controls.menu_key.pressed() {
             self.settings_return = true;
             self.prev_mouse_down = mouse_down_now;
             return;
         }
-        if self.clicked(mouse, Self::back_rect()) {
+        if self.clicked(mouse, Self::back_rect(&view)) {
             self.settings_return = true;
             self.prev_mouse_down = mouse_down_now;
             return;
         }
 
-        for i in 0..5 {
-            if self.clicked(mouse, Self::rail_row_rect(i)) {
+        for i in 0..6 {
+            if self.clicked(mouse, Self::rail_row_rect(&view, i)) {
+                if i == 5 {
+                    // account & sync is locked for the alpha; no content behind it
+                    audio.play_sound("error_beep");
+                    self.prev_mouse_down = mouse_down_now;
+                    return;
+                }
                 self.settings_tab = i;
                 audio.play_sound("menu_navigate");
                 self.prev_mouse_down = mouse_down_now;
@@ -1170,9 +1235,10 @@ impl UiManager {
             }
         }
 
-        let cx = 340.0_f32;
-        let cw = 488.0_f32;
-        let mut row_y = 150.0_f32;
+        let content_v = Self::settings_content_rect(&view);
+        let cx = content_v.x + 20.0;
+        let cw = (content_v.w - 40.0).max(120.0);
+        let mut row_y = content_v.y + 28.0;
 
         match self.settings_tab {
             0 => {
@@ -1245,24 +1311,68 @@ impl UiManager {
                 }
             }
             2 => {
-                for idx in 0..4 {
+                if crate::platform::is_android() {
                     let rect = Rect::new(cx, row_y, cw, 56.0);
                     if self.clicked(mouse, rect) {
-                        self.capture_binding = Some(idx);
-                        audio.play_sound("menu_select");
-                        self.prev_mouse_down = mouse_down_now;
-                        return;
-                    }
-                    row_y += 64.0;
-                }
-                let track = Rect::new(cx, row_y + 34.0, cw, 14.0);
-                if let Some(v) = self.slider_value(mouse, track, mouse_down_now, 0.25, 2.0) {
-                    if (v - settings.controls.mouse_sensitivity).abs() > 0.001 {
-                        settings.controls.mouse_sensitivity = v;
+                        settings.controls.touch_controls = !settings.controls.touch_controls;
                         self.settings_dirty = true;
+                        audio.play_sound("menu_select");
                     }
+                    row_y += 68.0;
+                    let track = Rect::new(cx, row_y + 34.0, cw, 14.0);
+                    if let Some(v) = self.slider_value(mouse, track, mouse_down_now, 0.8, 1.5) {
+                        if (v - settings.controls.touch_button_scale).abs() > 0.001 {
+                            settings.controls.touch_button_scale = v;
+                            self.settings_dirty = true;
+                        }
+                    }
+                    row_y += 78.0;
+                    let track = Rect::new(cx, row_y + 34.0, cw, 14.0);
+                    if let Some(v) = self.slider_value(mouse, track, mouse_down_now, 0.5, 2.0) {
+                        if (v - settings.controls.touch_sensitivity).abs() > 0.001 {
+                            settings.controls.touch_sensitivity = v;
+                            self.settings_dirty = true;
+                        }
+                    }
+                    row_y += 78.0;
+                    let track = Rect::new(cx, row_y + 34.0, cw, 14.0);
+                    if let Some(v) = self.slider_value(mouse, track, mouse_down_now, -220.0, 220.0)
+                    {
+                        if (v - settings.controls.touch_offset_x).abs() > 0.5 {
+                            settings.controls.touch_offset_x = v;
+                            self.settings_dirty = true;
+                        }
+                    }
+                    row_y += 78.0;
+                    let track = Rect::new(cx, row_y + 34.0, cw, 14.0);
+                    if let Some(v) = self.slider_value(mouse, track, mouse_down_now, -220.0, 220.0)
+                    {
+                        if (v - settings.controls.touch_offset_y).abs() > 0.5 {
+                            settings.controls.touch_offset_y = v;
+                            self.settings_dirty = true;
+                        }
+                    }
+                    row_y += 78.0;
+                } else {
+                    for idx in 0..4 {
+                        let rect = Rect::new(cx, row_y, cw, 56.0);
+                        if self.clicked(mouse, rect) {
+                            self.capture_binding = Some(idx);
+                            audio.play_sound("menu_select");
+                            self.prev_mouse_down = mouse_down_now;
+                            return;
+                        }
+                        row_y += 64.0;
+                    }
+                    let track = Rect::new(cx, row_y + 34.0, cw, 14.0);
+                    if let Some(v) = self.slider_value(mouse, track, mouse_down_now, 0.25, 2.0) {
+                        if (v - settings.controls.mouse_sensitivity).abs() > 0.001 {
+                            settings.controls.mouse_sensitivity = v;
+                            self.settings_dirty = true;
+                        }
+                    }
+                    row_y += 80.0;
                 }
-                row_y += 80.0;
                 // hold-to-confirm: one stray click must not eat a save file
                 let rect = Rect::new(cx, row_y, cw, 56.0);
                 if rect.contains(mouse) && mouse_down_now {
@@ -1276,6 +1386,7 @@ impl UiManager {
                 }
             }
             3 => {
+                let dy = (content_v.y + 10.0) - 132.0;
                 let presets = crate::settings::ColorPalette::all();
                 let cell_w = 88.0;
                 let cell_h = 84.0;
@@ -1284,7 +1395,7 @@ impl UiManager {
                     let rowi = (i / 5) as f32;
                     let rect = Rect::new(
                         cx + col * (cell_w + 12.0),
-                        150.0 + rowi * (cell_h + 8.0),
+                        150.0 + dy + rowi * (cell_h + 8.0),
                         cell_w,
                         54.0,
                     );
@@ -1299,8 +1410,8 @@ impl UiManager {
                         return;
                     }
                 }
-                let prim = Rect::new(cx, 330.0, 150.0, 44.0);
-                let sec = Rect::new(cx + 162.0, 330.0, 150.0, 44.0);
+                let prim = Rect::new(cx, 330.0 + dy, 150.0, 44.0);
+                let sec = Rect::new(cx + 162.0, 330.0 + dy, 150.0, 44.0);
                 if self.clicked(mouse, prim) {
                     self.picker_secondary = false;
                     let c = Self::active_color(settings, false);
@@ -1338,7 +1449,7 @@ impl UiManager {
                 }
                 self.picker_hue = h;
                 self.ensure_picker_texture(h);
-                let hex_rect = Rect::new(cx + 340.0, 390.0, 148.0, 44.0);
+                let hex_rect = Rect::new(cx + 340.0, 390.0 + dy, 148.0, 44.0);
                 if self.clicked(mouse, hex_rect) {
                     self.hex_editing = true;
                     self.hex_text =
@@ -1355,7 +1466,7 @@ impl UiManager {
                     audio.play_sound("menu_select");
                 }
             }
-            _ => {
+            4 => {
                 let toggles: [(bool, &str); 6] = [
                     (settings.accessibility.reduced_motion, "Reduced motion"),
                     (settings.accessibility.screen_shake, "Screen shake"),
@@ -1399,6 +1510,10 @@ impl UiManager {
                     row_y += 64.0;
                 }
             }
+            5 => {
+                // locked for 0.1.0-alpha: tab cannot be opened, nothing to handle
+            }
+            _ => {}
         }
 
         if audio_changed {
@@ -1412,34 +1527,6 @@ impl UiManager {
         self.theme = Theme::from_settings(settings);
         self.prev_mouse_down = mouse_down_now;
         let _ = screen_mouse;
-    }
-
-    fn draw_plate_text(
-        &self,
-        view: &View,
-        rect_v: Rect,
-        fill: Color,
-        outline: Color,
-        label: &str,
-        font_name: &str,
-        size_v: f32,
-        text_color: Color,
-    ) {
-        let rect = view.rect(rect_v);
-        plate_colored(rect, 12.0 * view.s, fill, 3.0 * view.s, outline);
-        let font_size = (size_v * view.s) as u16;
-        let dims = measure_text(label, self.font(font_name), font_size, 1.0);
-        draw_text_ex(
-            label,
-            rect.center().x - dims.width / 2.0,
-            rect.center().y - dims.height / 2.0 + dims.offset_y,
-            TextParams {
-                font: self.font(font_name),
-                font_size,
-                color: text_color,
-                ..Default::default()
-            },
-        );
     }
 
     fn draw_toggle_row(
@@ -1499,6 +1586,7 @@ impl UiManager {
         );
     }
 
+
     fn draw_slider_row(
         &self,
         view: &View,
@@ -1557,6 +1645,7 @@ impl UiManager {
         let view = Self::settings_view(settings);
         let s = view.s;
         let mouse = view.mouse();
+        let narrow = Self::settings_narrow(&view);
 
         if let Some(tex) = assets.art("bg_menu") {
             let scale = (screen_width() / tex.width()).max(screen_height() / tex.height());
@@ -1590,16 +1679,16 @@ impl UiManager {
 
         draw_text_ex(
             "Settings",
-            48.0 * s,
-            78.0 * s,
+            if narrow { 20.0 * s } else { 48.0 * s },
+            if narrow { 56.0 * s } else { 78.0 * s },
             TextParams {
                 font: self.font("condensed-bold"),
-                font_size: (56.0 * s) as u16,
+                font_size: ((if narrow { 44.0 } else { 56.0 }) * s) as u16,
                 color: PAPER,
                 ..Default::default()
             },
         );
-        let back = Self::back_rect();
+        let back = Self::back_rect(&view);
         let back_hovered = back.contains(mouse);
         plate(
             view.rect(back),
@@ -1638,27 +1727,40 @@ impl UiManager {
             },
         );
 
-        let tabs: [(&str, &str); 5] = [
+        let tabs: [(&str, &str); 6] = [
             ("icon_display", "Display"),
             ("icon_audio", "Audio"),
             ("icon_controls", "Controls"),
             ("icon_colors", "Colors"),
             ("icon_access", "Accessibility"),
+            ("icon_lock", "Account & Sync"),
         ];
         for (i, (icon, label)) in tabs.iter().enumerate() {
-            let row_v = Self::rail_row_rect(i);
+            let row_v = Self::rail_row_rect(&view, i);
             let rect = view.rect(row_v);
-            let selected = self.settings_tab == i;
-            let hovered = row_v.contains(mouse);
-            let fill = if selected || hovered { SILVER } else { INK };
-            plate(rect, 12.0 * s, fill, 3.0 * s);
+            let locked = i == 5;
+            let selected = !locked && self.settings_tab == i;
+            let hovered = !locked && row_v.contains(mouse);
+            let fill = if locked {
+                rgb(0x241D45)
+            } else if selected || hovered {
+                SILVER
+            } else {
+                INK
+            };
+            plate(rect, 10.0 * s, fill, 3.0 * s);
             if let Some(tex) = assets.art(icon) {
-                let d = vec2(30.0 * s, 30.0 * s);
+                let d = vec2(
+                    (if narrow { 20.0 } else { 30.0 }) * s,
+                    (if narrow { 20.0 } else { 30.0 }) * s,
+                );
                 draw_texture_ex(
                     tex,
-                    rect.x + 16.0 * s,
+                    rect.x + 10.0 * s,
                     rect.center().y - d.y / 2.0,
-                    if selected || hovered {
+                    if locked {
+                        self.theme.text_disabled
+                    } else if selected || hovered {
                         INK
                     } else {
                         self.theme.primary
@@ -1669,28 +1771,33 @@ impl UiManager {
                     },
                 );
             }
+            let label_size = if narrow { 17.0 } else { 24.0 };
             draw_text_ex(
                 label,
-                rect.x + 58.0 * s,
-                rect.center().y + 8.0 * s,
+                rect.x + (if narrow { 36.0 } else { 58.0 }) * s,
+                rect.center().y + 7.0 * s,
                 TextParams {
                     font: self.font("condensed-bold"),
-                    font_size: (24.0 * s) as u16,
-                    color: if selected || hovered { INK } else { PAPER },
+                    font_size: (label_size * s) as u16,
+                    color: if locked {
+                        self.theme.text_disabled
+                    } else if selected || hovered {
+                        INK
+                    } else {
+                        PAPER
+                    },
                     ..Default::default()
                 },
             );
-            let _ = label;
         }
 
-        let content = view.rect(Rect::new(312.0, 112.0, 544.0, 560.0));
+        let content_v = Self::settings_content_rect(&view);
+        let content = view.rect(content_v);
         plate(content, 16.0 * s, PANEL, 3.0 * s);
-        let preview = view.rect(Rect::new(880.0, 112.0, 352.0, 560.0));
-        plate(preview, 16.0 * s, PANEL, 3.0 * s);
 
-        let cx = 340.0_f32;
-        let cw = 488.0_f32;
-        let mut row_y = 150.0_f32;
+        let cx = content_v.x + 20.0;
+        let cw = (content_v.w - 40.0).max(120.0);
+        let mut row_y = content_v.y + 28.0;
 
         match self.settings_tab {
             0 => {
@@ -1792,58 +1899,106 @@ impl UiManager {
                 );
             }
             2 => {
-                let labels = ["Throw", "Charge", "Pause", "Back"];
-                for idx in 0..4 {
-                    let rect_v = Rect::new(cx, row_y, cw, 56.0);
-                    let rect = view.rect(rect_v);
-                    let capturing = self.capture_binding == Some(idx);
-                    let hovered = rect_v.contains(mouse);
-                    plate(
-                        rect,
-                        10.0 * s,
-                        if capturing || hovered { SILVER } else { INK },
-                        3.0 * s,
+                if crate::platform::is_android() {
+                    self.draw_toggle_row(
+                        &view,
+                        Rect::new(cx, row_y, cw, 56.0),
+                        "Touch controls",
+                        settings.controls.touch_controls,
+                        None,
                     );
-                    let tc = if capturing || hovered { INK } else { PAPER };
-                    draw_text_ex(
-                        labels[idx],
-                        rect.x + 16.0 * s,
-                        rect.center().y + 7.0 * s,
-                        TextParams {
-                            font: self.font("condensed"),
-                            font_size: (22.0 * s) as u16,
-                            color: tc,
-                            ..Default::default()
-                        },
+                    row_y += 68.0;
+                    let frac = ((settings.controls.touch_button_scale - 0.8) / 0.7).clamp(0.0, 1.0);
+                    self.draw_slider_row(
+                        &view,
+                        "Button size",
+                        &format!("{:.0}%", settings.controls.touch_button_scale * 100.0),
+                        Rect::new(cx, row_y + 34.0, cw, 14.0),
+                        frac,
                     );
-                    let desc = if capturing {
-                        "Press a key, Esc cancels".to_string()
-                    } else {
-                        Self::binding_desc(Self::binding_ref(settings, idx))
-                    };
-                    let dd = measure_text(&desc, self.font("mono"), (16.0 * s) as u16, 1.0);
-                    draw_text_ex(
-                        &desc,
-                        rect.right() - 16.0 * s - dd.width,
-                        rect.center().y + 6.0 * s,
-                        TextParams {
-                            font: self.font("mono"),
-                            font_size: (16.0 * s) as u16,
-                            color: tc,
-                            ..Default::default()
-                        },
+                    row_y += 78.0;
+                    let frac = ((settings.controls.touch_sensitivity - 0.5) / 1.5).clamp(0.0, 1.0);
+                    self.draw_slider_row(
+                        &view,
+                        "Touch sensitivity",
+                        &format!("x{:.2}", settings.controls.touch_sensitivity),
+                        Rect::new(cx, row_y + 34.0, cw, 14.0),
+                        frac,
                     );
-                    row_y += 64.0;
+                    row_y += 78.0;
+                    let frac = ((settings.controls.touch_offset_x + 220.0) / 440.0).clamp(0.0, 1.0);
+                    self.draw_slider_row(
+                        &view,
+                        "Button position X",
+                        &format!("{:+.0}", settings.controls.touch_offset_x),
+                        Rect::new(cx, row_y + 34.0, cw, 14.0),
+                        frac,
+                    );
+                    row_y += 78.0;
+                    let frac = ((settings.controls.touch_offset_y + 220.0) / 440.0).clamp(0.0, 1.0);
+                    self.draw_slider_row(
+                        &view,
+                        "Button position Y",
+                        &format!("{:+.0}", settings.controls.touch_offset_y),
+                        Rect::new(cx, row_y + 34.0, cw, 14.0),
+                        frac,
+                    );
+                    row_y += 78.0;
+                } else {
+                    let labels = ["Throw", "Charge", "Pause", "Back"];
+                    for idx in 0..4 {
+                        let rect_v = Rect::new(cx, row_y, cw, 56.0);
+                        let rect = view.rect(rect_v);
+                        let capturing = self.capture_binding == Some(idx);
+                        let hovered = rect_v.contains(mouse);
+                        plate(
+                            rect,
+                            10.0 * s,
+                            if capturing || hovered { SILVER } else { INK },
+                            3.0 * s,
+                        );
+                        let tc = if capturing || hovered { INK } else { PAPER };
+                        draw_text_ex(
+                            labels[idx],
+                            rect.x + 16.0 * s,
+                            rect.center().y + 7.0 * s,
+                            TextParams {
+                                font: self.font("condensed"),
+                                font_size: (22.0 * s) as u16,
+                                color: tc,
+                                ..Default::default()
+                            },
+                        );
+                        let desc = if capturing {
+                            "Press a key, Esc cancels".to_string()
+                        } else {
+                            Self::binding_desc(Self::binding_ref(settings, idx))
+                        };
+                        let dd = measure_text(&desc, self.font("mono"), (16.0 * s) as u16, 1.0);
+                        draw_text_ex(
+                            &desc,
+                            rect.right() - 16.0 * s - dd.width,
+                            rect.center().y + 6.0 * s,
+                            TextParams {
+                                font: self.font("mono"),
+                                font_size: (16.0 * s) as u16,
+                                color: tc,
+                                ..Default::default()
+                            },
+                        );
+                        row_y += 64.0;
+                    }
+                    let frac =
+                        ((settings.controls.mouse_sensitivity - 0.25) / 1.75).clamp(0.0, 1.0);
+                    self.draw_slider_row(
+                        &view,
+                        "Mouse sensitivity",
+                        &format!("x{:.2}", settings.controls.mouse_sensitivity),
+                        Rect::new(cx, row_y + 34.0, cw, 14.0),
+                        frac,
+                    );
+                    row_y += 80.0;
                 }
-                let frac = ((settings.controls.mouse_sensitivity - 0.25) / 1.75).clamp(0.0, 1.0);
-                self.draw_slider_row(
-                    &view,
-                    "Mouse sensitivity",
-                    &format!("x{:.2}", settings.controls.mouse_sensitivity),
-                    Rect::new(cx, row_y + 34.0, cw, 14.0),
-                    frac,
-                );
-                row_y += 80.0;
                 let rect = view.rect(Rect::new(cx, row_y, cw, 56.0));
                 plate(rect, 12.0 * s, INK, 3.0 * s);
                 let frac = (self.reset_hold / 2.0).clamp(0.0, 1.0);
@@ -1872,7 +2027,7 @@ impl UiManager {
             3 => {
                 self.draw_colors_tab(assets, &view, settings);
             }
-            _ => {
+            4 => {
                 let rows: [(bool, &str); 6] = [
                     (settings.accessibility.reduced_motion, "Reduced motion"),
                     (settings.accessibility.screen_shake, "Screen shake"),
@@ -1886,20 +2041,84 @@ impl UiManager {
                     row_y += 64.0;
                 }
             }
+            5 => {
+                self.draw_account_sync_tab(assets, &view, cx, cw, row_y);
+            }
+            _ => {}
         }
+    }
 
-        self.draw_preview(assets, &view, settings);
+    pub fn take_sync_action(&mut self) -> Option<SyncAction> {
+        self.sync_action.take()
+    }
+
+    fn draw_account_sync_tab(
+        &self,
+        assets: &AssetManager,
+        view: &View,
+        cx: f32,
+        cw: f32,
+        row_y: f32,
+    ) {
+        // locked for 0.1.0-alpha: no account or sync content ships behind this tab
+        let s = view.s;
+        let cxp = cx + cw / 2.0;
+        if let Some(tex) = assets.art("icon_lock") {
+            let d = vec2(72.0 * s, 72.0 * s);
+            let p = view.p(cxp, row_y + 90.0);
+            draw_texture_ex(
+                tex,
+                p.x - d.x / 2.0,
+                p.y - d.y / 2.0,
+                self.theme.text_disabled,
+                DrawTextureParams {
+                    dest_size: Some(d),
+                    ..Default::default()
+                },
+            );
+        }
+        let title = "ACCOUNT & SYNC";
+        let td = measure_text(title, self.font("condensed-bold"), (26.0 * s) as u16, 1.0);
+        let tp = view.p(cxp - td.width / (2.0 * s), row_y + 150.0);
+        draw_text_ex(
+            title,
+            tp.x,
+            tp.y,
+            TextParams {
+                font: self.font("condensed-bold"),
+                font_size: (26.0 * s) as u16,
+                color: self.theme.text_disabled,
+                ..Default::default()
+            },
+        );
+        let msg = "Will be released in future updates!";
+        let md = measure_text(msg, self.font("regular"), (18.0 * s) as u16, 1.0);
+        let mp = view.p(cxp - md.width / (2.0 * s), row_y + 186.0);
+        draw_text_ex(
+            msg,
+            mp.x,
+            mp.y,
+            TextParams {
+                font: self.font("regular"),
+                font_size: (18.0 * s) as u16,
+                color: self.theme.text_secondary,
+                ..Default::default()
+            },
+        );
     }
 
     fn draw_colors_tab(&self, assets: &AssetManager, view: &View, settings: &Settings) {
         let s = view.s;
         let mouse = view.mouse();
-        let cx = 340.0_f32;
+        let content_v = Self::settings_content_rect(view);
+        let cx = content_v.x + 20.0;
+        let y0 = content_v.y + 10.0;
+        let dy = y0 - 132.0;
 
         draw_text_ex(
             "Preset",
             cx * s,
-            132.0 * s,
+            (132.0 + dy) * s,
             TextParams {
                 font: self.font("condensed-bold"),
                 font_size: (22.0 * s) as u16,
@@ -1911,7 +2130,7 @@ impl UiManager {
         for (i, preset) in presets.iter().enumerate() {
             let col = (i % 5) as f32;
             let rowi = (i / 5) as f32;
-            let tile_v = Rect::new(cx + col * 100.0, 150.0 + rowi * 92.0, 88.0, 54.0);
+            let tile_v = Rect::new(cx + col * 100.0, 150.0 + dy + rowi * 92.0, 88.0, 54.0);
             let tile = view.rect(tile_v);
             let (prim, sec) = if *preset == crate::settings::ColorPalette::Custom {
                 (
@@ -1960,7 +2179,7 @@ impl UiManager {
         draw_text_ex(
             "Editing",
             cx * s,
-            362.0 * s,
+            (362.0 + dy) * s,
             TextParams {
                 font: self.font("condensed-bold"),
                 font_size: (20.0 * s) as u16,
@@ -1969,7 +2188,7 @@ impl UiManager {
             },
         );
         for (i, label) in ["Primary", "Secondary"].iter().enumerate() {
-            let r_v = Rect::new(cx + 90.0 + i as f32 * 162.0, 330.0, 150.0, 44.0);
+            let r_v = Rect::new(cx + 90.0 + i as f32 * 162.0, 330.0 + dy, 150.0, 44.0);
             let selected = self.picker_secondary == (i == 1);
             let rect = view.rect(r_v);
             plate(rect, 10.0 * s, if selected { SILVER } else { INK }, 3.0 * s);
@@ -1987,7 +2206,7 @@ impl UiManager {
             );
         }
 
-        let picker_v = Rect::new(cx, 390.0, 320.0, 180.0);
+        let picker_v = Rect::new(cx, 390.0 + dy, 320.0, 180.0);
         let picker = view.rect(picker_v);
         let cur = Self::active_color(settings, self.picker_secondary);
         let (hue, sat, val) = rgb_to_hsv(cur.r, cur.g, cur.b);
@@ -2017,7 +2236,7 @@ impl UiManager {
         draw_circle_lines(cxp, cyp, 9.0 * s, 3.0 * s, PAPER);
         draw_circle_lines(cxp, cyp, 9.0 * s, 1.0 * s, INK);
 
-        let hue_rect = view.rect(Rect::new(cx, 582.0, 320.0, 20.0));
+        let hue_rect = view.rect(Rect::new(cx, 582.0 + dy, 320.0, 20.0));
         for i in 0..64 {
             let c = hsv_to_rgb(i as f32 / 64.0, 1.0, 1.0);
             draw_rectangle(
@@ -2044,7 +2263,7 @@ impl UiManager {
             PAPER,
         );
 
-        let hex_rect = view.rect(Rect::new(cx + 340.0, 390.0, 148.0, 44.0));
+        let hex_rect = view.rect(Rect::new(cx + 340.0, 390.0 + dy, 148.0, 44.0));
         plate_colored(
             hex_rect,
             10.0 * s,
@@ -2096,7 +2315,7 @@ impl UiManager {
                 },
             );
         }
-        let chip = view.rect(Rect::new(cx + 340.0, 470.0, 148.0, 84.0));
+        let chip = view.rect(Rect::new(cx + 340.0, 470.0 + dy, 148.0, 84.0));
         plate(chip, 10.0 * s, cur, 3.0 * s);
 
         let ratio = contrast_ratio(cur, PANEL);
@@ -2146,130 +2365,14 @@ impl UiManager {
         }
     }
 
-    fn draw_preview(&self, assets: &AssetManager, view: &View, settings: &Settings) {
-        let s = view.s;
-        let px = 880.0_f32;
-        let py = 112.0_f32;
-
-        draw_text_ex(
-            "Preview",
-            (px + 24.0) * s,
-            (py + 44.0) * s,
-            TextParams {
-                font: self.font("condensed-bold"),
-                font_size: (28.0 * s) as u16,
-                color: PAPER,
-                ..Default::default()
-            },
-        );
-
-        let play = view.rect(Rect::new(px + 24.0, py + 64.0, 304.0, 64.0));
-        plate(play, 12.0 * s, SILVER, 3.0 * s);
-        if let Some(tex) = assets.art("icon_play") {
-            let d = vec2(28.0 * s, 28.0 * s);
-            draw_texture_ex(
-                tex,
-                play.x + 16.0 * s,
-                play.center().y - d.y / 2.0,
-                INK,
-                DrawTextureParams {
-                    dest_size: Some(d),
-                    ..Default::default()
-                },
-            );
-        }
-        draw_text_ex(
-            "Play",
-            play.x + 56.0 * s,
-            play.center().y + 9.0 * s,
-            TextParams {
-                font: self.font("condensed-bold"),
-                font_size: (28.0 * s) as u16,
-                color: INK,
-                ..Default::default()
-            },
-        );
-
-        let ws = view.rect(Rect::new(px + 24.0, py + 140.0, 304.0, 56.0));
-        plate(ws, 12.0 * s, INK, 3.0 * s);
-        if let Some(tex) = assets.art("icon_workshop") {
-            let d = vec2(26.0 * s, 26.0 * s);
-            draw_texture_ex(
-                tex,
-                ws.x + 16.0 * s,
-                ws.center().y - d.y / 2.0,
-                self.theme.primary,
-                DrawTextureParams {
-                    dest_size: Some(d),
-                    ..Default::default()
-                },
-            );
-        }
-        draw_text_ex(
-            "Workshop",
-            ws.x + 54.0 * s,
-            ws.center().y + 8.0 * s,
-            TextParams {
-                font: self.font("condensed-bold"),
-                font_size: (24.0 * s) as u16,
-                color: PAPER,
-                ..Default::default()
-            },
-        );
-
-        self.draw_slider_row(
-            view,
-            "Master volume",
-            &format!("{:.0}%", settings.audio.master_volume * 100.0),
-            Rect::new(px + 24.0, py + 244.0, 304.0, 14.0),
-            settings.audio.master_volume,
-        );
-
-        let box_r = view.rect(Rect::new(px + 24.0, py + 280.0, 304.0, 190.0));
-        plate(box_r, 12.0 * s, rgb(0x332963), 3.0 * s);
-        assets.draw_art_sized(
-            "dell_tower_calm",
-            vec2(box_r.x + 56.0 * s, box_r.center().y),
-            0.22 * s,
-            0.0,
-            Color::new(1.0, 1.0, 1.0, 1.0),
-        );
-        let sx = box_r.x + 96.0 * s;
-        let sy = box_r.center().y + 30.0 * s;
-        for i in 0..18 {
-            let t = i as f32 / 17.0;
-            let x = sx + t * 180.0 * s;
-            let y = sy - (t * std::f32::consts::PI).sin() * 64.0 * s;
-            draw_circle(x, y, 4.0 * s, self.theme.primary);
-        }
-        draw_circle(sx + 180.0 * s, sy, 7.0 * s, self.theme.secondary);
-        draw_circle_lines(sx + 180.0 * s, sy, 7.0 * s, 2.0 * s, INK);
-
-        if self.settings_tab == 3 {
-            let reset = view.rect(Rect::new(px + 24.0, py + 488.0, 304.0, 52.0));
-            let hovered = reset.contains(vec2(view.mouse().x * s, view.mouse().y * s));
-            plate(reset, 12.0 * s, if hovered { SILVER } else { INK }, 3.0 * s);
-            let label = "Reset colors";
-            let d = measure_text(label, self.font("condensed-bold"), (22.0 * s) as u16, 1.0);
-            draw_text_ex(
-                label,
-                reset.center().x - d.width / 2.0,
-                reset.center().y + 8.0 * s,
-                TextParams {
-                    font: self.font("condensed-bold"),
-                    font_size: (22.0 * s) as u16,
-                    color: if hovered { INK } else { PAPER },
-                    ..Default::default()
-                },
-            );
-        }
-    }
-
     pub fn should_return_from_settings(&self) -> bool {
         self.settings_return
     }
 
     pub fn reset_settings_screen(&mut self) {
+        if self.settings_tab == 5 {
+            self.settings_tab = 0;
+        }
         self.settings_return = false;
         self.settings_dirty = false;
         self.reset_requested = false;
@@ -2336,14 +2439,14 @@ impl UiManager {
             },
         ];
 
-        // compact vertical rhythm scaled to height so every line fits above the hint
-        let fit = ((screen_height() - 120.0) / 700.0).clamp(0.55, 1.0);
+        // scale for high-dpi/mobile so text stays readable
+        let fit = ((screen_height() - 120.0) / 700.0).clamp(0.7, 2.4);
         let header_lines = ["DELL THROWER 2", "THE DELLENING"];
         let header_h = 84.0 * fit;
-        let header_top = ((screen_height() - 700.0 * fit) / 2.0 - 8.0 * fit).max(8.0);
+        let header_top = ((screen_height() - 700.0 * fit) / 2.0 - 8.0 * fit).max(12.0 * fit);
 
         for (i, line) in header_lines.iter().enumerate() {
-            let size = if i == 0 { 44 } else { 30 };
+            let size = ((if i == 0 { 44.0 } else { 30.0 }) * fit) as u16;
             let color = if i == 0 {
                 self.theme.primary
             } else {
@@ -2353,7 +2456,7 @@ impl UiManager {
             draw_text_ex(
                 line,
                 center.x - dims.width / 2.0,
-                header_top + i as f32 * 42.0,
+                header_top + i as f32 * 42.0 * fit,
                 TextParams {
                     font: self.font("condensed-bold"),
                     font_size: size,
@@ -2367,19 +2470,15 @@ impl UiManager {
         let mut y = header_top + header_h + 16.0 * fit;
         for sec in &sections {
             // section title
-            let td = measure_text(
-                sec.title,
-                self.font("condensed-bold"),
-                (21.0 * fit) as u16,
-                1.0,
-            );
+            let title_size = (21.0 * fit) as u16;
+            let td = measure_text(sec.title, self.font("condensed-bold"), title_size, 1.0);
             draw_text_ex(
                 sec.title,
                 center.x - td.width / 2.0,
                 y,
                 TextParams {
                     font: self.font("condensed-bold"),
-                    font_size: (21.0 * fit) as u16,
+                    font_size: title_size,
                     color: self.theme.primary,
                     ..Default::default()
                 },

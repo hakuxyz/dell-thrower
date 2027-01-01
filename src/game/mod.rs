@@ -7,10 +7,11 @@ pub mod progression;
 pub mod repair;
 pub mod surfers;
 pub mod throwing;
+pub use throwing::{ThrowingGameplay, SANDBOX_GROUND_Y};
 
 use crate::assets::AssetManager;
 use crate::audio::AudioManager;
-use crate::save::{AchievementSave, SaveData, UpgradeSave};
+use crate::save::{AchievementSave, SaveData, SaveExport, UpgradeSave};
 use crate::settings::Settings;
 use crate::ui::*;
 use macroquad::prelude::*;
@@ -57,6 +58,18 @@ pub struct Game {
     show_continue: bool,
     achievement_unlock_queue: std::collections::VecDeque<crate::game::progression::Achievement>,
     achievement_unlock: Option<AchievementUnlockNotification>,
+    touch: crate::input::TouchUi,
+    sync_identity: crate::sync::SyncIdentity,
+    sync_status: crate::sync::SyncStatus,
+    sync_message: String,
+    sync_last_unix: Option<u64>,
+    sync_conflict: Option<crate::sync::SyncConflict>,
+    sync_job: Option<std::sync::mpsc::Receiver<Result<SyncJobResult, String>>>,
+}
+
+enum SyncJobResult {
+    Linked(crate::sync::AuthSession),
+    Synced(crate::sync::SyncOutcome, Option<u64>),
 }
 
 // Steam-style unlock notification: enters from the right edge, settles,
@@ -74,7 +87,6 @@ const NOTIF_EXIT: f32 = 0.4;
 struct Transition {
     active: bool,
     progress: f32,
-    from: GameState,
     to: GameState,
     speed: f32,
     applied: bool,
@@ -91,6 +103,16 @@ impl Game {
         let show_continue = save_data.has_progress();
         let equipped_dell = save_data.equipped_dell;
 
+        let sync_identity = crate::sync::load_identity(crate::sync::SyncIdentity::new(
+            settings.sync.device_id.clone(),
+            settings.sync.device_name.clone(),
+            settings.sync.server_url.clone(),
+        ));
+        let sync_status = if crate::sync::has_session() {
+            crate::sync::SyncStatus::Connected
+        } else {
+            crate::sync::SyncStatus::NotConnected
+        };
         let mut game = Self {
             state: GameState::Splash,
             prev_state: GameState::Splash,
@@ -113,6 +135,13 @@ impl Game {
             show_continue,
             achievement_unlock_queue: std::collections::VecDeque::new(),
             achievement_unlock: None,
+            touch: crate::input::TouchUi::new(),
+            sync_identity,
+            sync_status,
+            sync_message: "Local save only.".to_string(),
+            sync_last_unix: None,
+            sync_conflict: None,
+            sync_job: None,
         };
 
         // progression mirrors the loaded save so earnings/equips persist
@@ -266,6 +295,7 @@ impl Game {
             let dt = get_frame_time();
 
             crate::settings::begin_input_frame();
+            self.touch.begin_frame(&self.settings);
             self.handle_transitions(dt);
             self.update(dt).await;
             self.draw().await;
@@ -413,8 +443,13 @@ impl Game {
                 }
             }
             GameState::Gameplay => {
-                self.throwing
-                    .update(dt, &mut self.progression, &mut self.audio, &self.settings);
+                self.throwing.update(
+                    dt,
+                    &mut self.progression,
+                    &mut self.audio,
+                    &self.settings,
+                    &self.touch,
+                );
                 if self.throwing.should_return_to_menu() {
                     self.change_state(GameState::MainMenu);
                 }
@@ -445,8 +480,24 @@ impl Game {
                 }
             }
             GameState::Settings => {
+                self.ui.sync_status = self.sync_status.label().to_string();
+                self.ui.sync_message = self.sync_message.clone();
+                self.ui.sync_last = self
+                    .sync_last_unix
+                    .map(|t| format!("unix {t}"))
+                    .unwrap_or_else(|| "never".to_string());
+                self.ui.sync_account = self
+                    .sync_identity
+                    .account_label
+                    .clone()
+                    .unwrap_or_else(|| "none".to_string());
+                self.ui.sync_conflict = self.sync_conflict.is_some();
                 self.ui
                     .update_settings(dt, &mut self.settings, &mut self.audio, &mut self.assets);
+                if let Some(action) = self.ui.take_sync_action() {
+                    self.handle_sync_action(action).await;
+                }
+                self.poll_sync_job().await;
                 if self.ui.take_reset_requested() {
                     self.save_data = SaveData::default();
                     self.progression = progression::Progression::new();
@@ -539,6 +590,7 @@ impl Game {
                     &mut self.audio,
                     &self.settings,
                     &mut self.save_data,
+                    &self.touch,
                 );
                 if self.surfers.tutorial_finished()
                     && !self.progression.save_data.tutorial_completed
@@ -551,8 +603,13 @@ impl Game {
                 }
             }
             GameState::Sandbox => {
-                self.modes
-                    .update_sandbox(dt, &mut self.throwing, &mut self.audio, &self.settings);
+                self.modes.update_sandbox(
+                    dt,
+                    &mut self.throwing,
+                    &mut self.audio,
+                    &self.settings,
+                    &self.touch,
+                );
                 if self.throwing.should_return_to_menu() {
                     self.throwing.clear_return_request();
                     self.change_state(GameState::GameModeSelect);
@@ -567,6 +624,7 @@ impl Game {
                     &mut self.progression,
                     &mut self.audio,
                     &self.settings,
+                    &self.touch,
                 );
                 // pause overlay Quit raises the thrower's own return request
                 if self.throwing.should_return_to_menu() {
@@ -577,15 +635,25 @@ impl Game {
                 }
             }
             GameState::RepairDells => {
-                self.repair
-                    .update(dt, &mut self.progression, &mut self.audio, &self.settings);
+                self.repair.update(
+                    dt,
+                    &mut self.progression,
+                    &mut self.audio,
+                    &self.settings,
+                    &self.touch,
+                );
                 if self.repair.should_return() {
                     self.change_state(GameState::GameModeSelect);
                 }
             }
             GameState::DellDefense => {
-                self.defense
-                    .update(dt, &mut self.progression, &mut self.audio, &self.settings);
+                self.defense.update(
+                    dt,
+                    &mut self.progression,
+                    &mut self.audio,
+                    &self.settings,
+                    &self.touch,
+                );
                 if self.defense.should_return() {
                     self.change_state(GameState::GameModeSelect);
                 }
@@ -639,6 +707,7 @@ impl Game {
             }
             modes::GameMode::Sandbox => {
                 self.throwing.dell_model = self.equipped_dell();
+                self.throwing.reset_for_story();
                 self.change_state(GameState::Sandbox)
             }
             modes::GameMode::InstallationChallenge => {
@@ -646,6 +715,7 @@ impl Game {
             }
             modes::GameMode::ThrowingRange => {
                 self.throwing.dell_model = self.equipped_dell();
+                self.throwing.reset_for_story();
                 self.change_state(GameState::ThrowingRange)
             }
             modes::GameMode::Surfers => {
@@ -767,9 +837,11 @@ impl Game {
                     }
                 }
             }
-            GameState::Gameplay => self
-                .throwing
-                .draw(&self.assets, &self.ui, &self.progression),
+            GameState::Gameplay => {
+                self.throwing
+                    .draw(&self.assets, &self.ui, &self.progression);
+                self.touch.draw("THROW", "");
+            }
             GameState::Garage => self.garage.draw(&self.assets, &self.ui, &self.progression),
             GameState::Achievements => self.progression.draw_achievements(&self.assets, &self.ui),
             GameState::Statistics => self.progression.draw_statistics(&self.assets, &self.ui),
@@ -777,25 +849,35 @@ impl Game {
             GameState::Credits => self.ui.draw_credits(&self.assets),
             GameState::InstallationMission => self.installation.draw(&self.assets, &self.ui),
             GameState::GameModeSelect => self.modes.draw(&self.assets, &self.ui, &self.settings),
-            GameState::Sandbox => self
-                .modes
-                .draw_sandbox(&self.assets, &self.ui, &self.throwing),
-            GameState::ThrowingRange => self.modes.draw_throwing_range(
-                &self.assets,
-                &self.ui,
-                &self.throwing,
-                &self.progression,
-            ),
+            GameState::Sandbox => {
+                self.modes
+                    .draw_sandbox(&self.assets, &self.ui, &self.throwing);
+                self.touch.draw("THROW", "");
+            }
+            GameState::ThrowingRange => {
+                self.modes.draw_throwing_range(
+                    &self.assets,
+                    &self.ui,
+                    &self.throwing,
+                    &self.progression,
+                );
+                self.touch.draw("THROW", "");
+            }
             GameState::Surfers => {
                 self.surfers
-                    .draw(&self.assets, &self.ui, &self.settings, &self.progression)
+                    .draw(&self.assets, &self.ui, &self.settings, &self.progression);
+                self.touch.draw("JUMP", "SLIDE");
             }
             GameState::RepairDells => {
                 let model = self.equipped_dell();
                 self.repair
-                    .draw(&self.assets, &self.ui, &self.progression, model)
+                    .draw(&self.assets, &self.ui, &self.progression, model);
+                self.touch.draw("TAP", "");
             }
-            GameState::DellDefense => self.defense.draw(&self.assets, &self.ui),
+            GameState::DellDefense => {
+                self.defense.draw(&self.assets, &self.ui);
+                self.touch.draw("TAP", "");
+            }
             GameState::Exit => {}
         }
 
@@ -928,6 +1010,275 @@ impl Game {
         );
     }
 
+    async fn handle_sync_action(&mut self, action: crate::ui::SyncAction) {
+        match action {
+            crate::ui::SyncAction::ExportSave => {
+                self.sync_progression_to_save();
+                match self.save_data.export_to(&SaveData::export_path()) {
+                    Ok(path) => {
+                        self.sync_message = format!("Exported save to {}", path.display());
+                    }
+                    Err(e) => {
+                        self.sync_status = crate::sync::SyncStatus::SyncFailed;
+                        self.sync_message = format!("Export failed: {e}");
+                    }
+                }
+            }
+            crate::ui::SyncAction::ImportSave => {
+                let path = SaveData::export_path();
+                match SaveExport::read_import(&path) {
+                    Ok(export) => {
+                        // never silently overwrite a newer save
+                        if export.save.revision < self.save_data.revision {
+                            self.sync_message = format!(
+                                "Import file is older (rev {}) than local save (rev {}). Move the newer file aside or rename it, then import again.",
+                                export.save.revision, self.save_data.revision
+                            );
+                            return;
+                        }
+                        let summary_local = self.save_data.summary();
+                        let summary_new = export.save.summary();
+                        match self.save_data.apply_imported(export.save).await {
+                            Ok(backup) => {
+                                self.progression.currency = self.save_data.currency;
+                                self.progression.save_data = self.save_data.clone();
+                                self.show_continue = self.save_data.has_progress();
+                                self.sync_message = format!(
+                                    "Imported save. Backup: {}. Replaced: {} -> {}",
+                                    backup.display(),
+                                    summary_local,
+                                    summary_new
+                                );
+                                self.sync_status = crate::sync::SyncStatus::NotConnected;
+                            }
+                            Err(e) => {
+                                self.sync_status = crate::sync::SyncStatus::SyncFailed;
+                                self.sync_message = format!("Import failed: {e}");
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        self.sync_status = crate::sync::SyncStatus::SyncFailed;
+                        self.sync_message = format!("Import failed: {e}");
+                    }
+                }
+            }
+            crate::ui::SyncAction::ConnectAccount => {
+                let server = self.settings.sync.server_url.trim().to_string();
+                if server.is_empty() {
+                    self.sync_status = crate::sync::SyncStatus::SyncFailed;
+                    self.sync_message =
+                        "Set a sync server URL first (settings.json: sync.server_url).".to_string();
+                    return;
+                }
+                self.sync_status = crate::sync::SyncStatus::Connecting;
+                self.sync_message = "Requesting device link code...".to_string();
+                let device_id = self.settings.sync.device_id.clone();
+                let device_name = self.settings.sync.device_name.clone();
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.sync_job = Some(rx);
+                std::thread::spawn(move || {
+                    let res = (|| {
+                        let start =
+                            crate::sync::start_device_link(&server, &device_id, &device_name)?;
+                        // for a local/mock backend the code may be approved instantly; poll a few times
+                        for _ in 0..30 {
+                            let poll = crate::sync::poll_device_link(&server, &start.device_code)?;
+                            if poll.status == "approved" {
+                                if let Some(session) = poll.session {
+                                    return Ok(SyncJobResult::Linked(session));
+                                }
+                            }
+                            if poll.status == "expired" {
+                                return Err("link code expired".to_string());
+                            }
+                            std::thread::sleep(std::time::Duration::from_secs(2));
+                        }
+                        Err(format!(
+                            "waiting for approval: enter code {} at {}",
+                            start.user_code, start.verify_url
+                        ))
+                    })();
+                    let _ = tx.send(res);
+                });
+            }
+            crate::ui::SyncAction::DisconnectAccount => {
+                crate::sync::clear_session();
+                self.sync_identity.account_id = None;
+                self.sync_identity.account_label = None;
+                self.sync_status = crate::sync::SyncStatus::NotConnected;
+                self.sync_message =
+                    "Account disconnected on this device. Local save kept.".to_string();
+                crate::sync::save_identity(&self.sync_identity);
+            }
+            crate::ui::SyncAction::SyncNow => {
+                self.start_sync_job().await;
+            }
+            crate::ui::SyncAction::ResolveKeepLocal => {
+                if let Some(conflict) = self.sync_conflict.take() {
+                    // keep local: upload on next sync by bumping revision
+                    self.save_data.revision = self
+                        .save_data
+                        .revision
+                        .max(conflict.remote.revision)
+                        .saturating_add(1);
+                    self.save_data.save().await;
+                    self.sync_status = crate::sync::SyncStatus::Connected;
+                    self.sync_message = "Kept local save. Press Sync now to upload it.".to_string();
+                }
+            }
+            crate::ui::SyncAction::ResolveKeepRemote => {
+                if let Some(conflict) = self.sync_conflict.take() {
+                    let backup = SaveData::backup_current().ok().flatten();
+                    self.save_data = conflict.remote;
+                    self.progression.currency = self.save_data.currency;
+                    self.progression.save_data = self.save_data.clone();
+                    self.save_data.save().await;
+                    self.show_continue = self.save_data.has_progress();
+                    self.sync_status = crate::sync::SyncStatus::Connected;
+                    self.sync_message = format!(
+                        "Kept remote save. Local backup: {}",
+                        backup
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_else(|| "none".to_string())
+                    );
+                }
+            }
+        }
+    }
+
+    async fn start_sync_job(&mut self) {
+        let Some(session) = crate::sync::load_session() else {
+            self.sync_status = crate::sync::SyncStatus::NotConnected;
+            self.sync_message = "Connect an account first.".to_string();
+            return;
+        };
+        let server = self.settings.sync.server_url.trim().to_string();
+        if server.is_empty() {
+            self.sync_status = crate::sync::SyncStatus::SyncFailed;
+            self.sync_message = "No sync server configured.".to_string();
+            return;
+        }
+        self.sync_progression_to_save();
+        let local = self.save_data.clone();
+        let device_id = self.settings.sync.device_id.clone();
+        let last_seen = self.sync_identity.last_remote_revision;
+        self.sync_status = crate::sync::SyncStatus::Syncing;
+        self.sync_message = "Syncing...".to_string();
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.sync_job = Some(rx);
+        std::thread::spawn(move || {
+            let res = (|| {
+                let remote = crate::sync::fetch_remote(&server, &session.access_token)?;
+                match crate::sync::decide(&local, remote.as_ref(), last_seen) {
+                    crate::sync::SyncOutcome::Uploaded { revision } => {
+                        crate::sync::upload_save(
+                            &server,
+                            &session.access_token,
+                            &local,
+                            &device_id,
+                        )?;
+                        Ok(SyncJobResult::Synced(
+                            crate::sync::SyncOutcome::Uploaded { revision },
+                            Some(revision),
+                        ))
+                    }
+                    crate::sync::SyncOutcome::Downloaded { save, revision } => {
+                        Ok(SyncJobResult::Synced(
+                            crate::sync::SyncOutcome::Downloaded { save, revision },
+                            Some(revision),
+                        ))
+                    }
+                    crate::sync::SyncOutcome::Conflict(c) => Ok(SyncJobResult::Synced(
+                        crate::sync::SyncOutcome::Conflict(c),
+                        remote.map(|r| r.revision),
+                    )),
+                    crate::sync::SyncOutcome::Noop => Ok(SyncJobResult::Synced(
+                        crate::sync::SyncOutcome::Noop,
+                        remote.map(|r| r.revision),
+                    )),
+                }
+            })();
+            let _ = tx.send(res);
+        });
+    }
+
+    async fn poll_sync_job(&mut self) {
+        let Some(rx) = &self.sync_job else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok(SyncJobResult::Linked(session))) => {
+                self.sync_identity.account_id = Some(session.account_id.clone());
+                self.sync_identity.account_label = Some(session.account_label.clone());
+                crate::sync::save_session(&session);
+                crate::sync::save_identity(&self.sync_identity);
+                self.sync_status = crate::sync::SyncStatus::Connected;
+                self.sync_message = "Account connected.".to_string();
+                self.sync_job = None;
+            }
+            Ok(Ok(SyncJobResult::Synced(outcome, seen))) => {
+                self.sync_identity.last_remote_revision =
+                    seen.or(self.sync_identity.last_remote_revision);
+                self.sync_last_unix = Some(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs())
+                        .unwrap_or(0),
+                );
+                match outcome {
+                    crate::sync::SyncOutcome::Uploaded { .. } => {
+                        self.sync_status = crate::sync::SyncStatus::Connected;
+                        self.sync_message = "Local save uploaded.".to_string();
+                    }
+                    crate::sync::SyncOutcome::Downloaded { save, .. } => {
+                        self.save_data = save;
+                        self.progression.currency = self.save_data.currency;
+                        self.progression.save_data = self.save_data.clone();
+                        self.save_data.save().await;
+                        self.show_continue = self.save_data.has_progress();
+                        self.sync_status = crate::sync::SyncStatus::Connected;
+                        self.sync_message = "Remote save downloaded.".to_string();
+                    }
+                    crate::sync::SyncOutcome::Conflict(c) => {
+                        self.sync_conflict = Some(c);
+                        self.sync_status = crate::sync::SyncStatus::ConflictDetected;
+                        self.sync_message =
+                            "Conflict: keep local or keep remote. Both copies are preserved."
+                                .to_string();
+                    }
+                    crate::sync::SyncOutcome::Noop => {
+                        self.sync_status = crate::sync::SyncStatus::Connected;
+                        self.sync_message = "Already in sync.".to_string();
+                    }
+                }
+                crate::sync::save_identity(&self.sync_identity);
+                self.sync_job = None;
+            }
+            Ok(Err(e)) => {
+                if e.starts_with("waiting for approval") {
+                    self.sync_status = crate::sync::SyncStatus::Connecting;
+                    self.sync_message = e;
+                } else {
+                    self.sync_status =
+                        if e.contains("http") || e.contains("timed out") || e.contains("failed") {
+                            crate::sync::SyncStatus::Offline
+                        } else {
+                            crate::sync::SyncStatus::SyncFailed
+                        };
+                    self.sync_message = e;
+                }
+                self.sync_job = None;
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.sync_status = crate::sync::SyncStatus::SyncFailed;
+                self.sync_message = "Sync worker stopped.".to_string();
+                self.sync_job = None;
+            }
+        }
+    }
+
     async fn draw_transition(&self) {
         // 150 ms crossfade through ink (fade out, switch at midpoint, fade in)
         let t = self.transition.progress;
@@ -947,18 +1298,16 @@ impl Transition {
         Self {
             active: false,
             progress: 0.0,
-            from: GameState::Splash,
             to: GameState::Splash,
             speed: 6.7,
             applied: false,
         }
     }
 
-    fn new_with(from: GameState, to: GameState, speed: f32) -> Self {
+    fn new_with(_from: GameState, to: GameState, speed: f32) -> Self {
         Self {
             active: true,
             progress: 0.0,
-            from,
             to,
             speed,
             applied: false,

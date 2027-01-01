@@ -427,6 +427,7 @@ impl DellerSurfers {
         audio: &mut AudioManager,
         settings: &Settings,
         save_data: &mut SaveData,
+        touch: &crate::input::TouchUi,
     ) {
         if self.tutorial && self.tut_done {
             let s = crate::ui::View::new(settings.ui_scale()).s;
@@ -443,11 +444,12 @@ impl DellerSurfers {
         if self.phase == SurferPhase::Result {
             // a click that began as a jump in the run must not skip the results:
             // mouse-up only counts after a fresh press happened on this screen
-            if is_mouse_button_pressed(MouseButton::Left) {
+            if is_mouse_button_pressed(MouseButton::Left) || touch.primary().down {
                 self.result_saw_press = true;
             }
             if settings.controls.menu_key.pressed()
                 || is_key_pressed(KeyCode::Enter)
+                || touch.primary().pressed()
                 || (self.result_saw_press && is_mouse_button_released(MouseButton::Left))
             {
                 self.return_to_hub = true;
@@ -519,18 +521,24 @@ impl DellerSurfers {
         self.equipped_cosmetics = save_data.equipped_cosmetics.clone();
 
         let input = if self.phase == SurferPhase::Running {
+            let use_touch = touch.visible;
             let down_key = settings.controls.charge_key.down()
                 || is_key_down(KeyCode::Down)
-                || is_key_down(KeyCode::S);
+                || is_key_down(KeyCode::S)
+                || (use_touch && touch.secondary().down());
             let down_pressed = settings.controls.charge_key.pressed()
                 || is_key_pressed(KeyCode::Down)
-                || is_key_pressed(KeyCode::S);
+                || is_key_pressed(KeyCode::S)
+                || (use_touch && touch.secondary().pressed());
+            let mouse_hop = !use_touch && is_mouse_button_pressed(MouseButton::Left);
             SurferInput {
                 hop_pressed: settings.controls.throw_key.pressed()
                     || is_key_pressed(KeyCode::Up)
                     || is_key_pressed(KeyCode::W)
-                    || is_mouse_button_pressed(MouseButton::Left),
-                glide_held: settings.controls.throw_key.down(),
+                    || mouse_hop
+                    || (use_touch && touch.primary().pressed()),
+                glide_held: settings.controls.throw_key.down()
+                    || (use_touch && touch.primary().down()),
                 down_held: down_key,
                 down_pressed,
             }
@@ -1127,17 +1135,40 @@ impl DellerSurfers {
             self.next_golden_x += rand::gen_range(7000.0, 10000.0);
         }
         while self.next_tree_x < self.distance_px + 1700.0 {
-            if !self.x_in_gap(self.next_tree_x) {
-                self.pickups.push(Pickup {
-                    kind: PickupKind::Visnux,
-                    x: self.next_tree_x,
-                    y: GROUND_Y - 220.0,
-                    taken: false,
-                    phase: rand::gen_range(0.0, std::f32::consts::TAU),
+            // never strand the rare coin in a gap or on an obstacle: slide it
+            // forward to the first clear stretch instead of dropping it.
+            // a desk matters most — its intended path is a slide underneath,
+            // and sliding passes far below the coin.
+            let mut tx = self.next_tree_x;
+            for _ in 0..16 {
+                if let Some((_, b)) = self.gaps.iter().find(|(a, b)| tx > *a && tx < *b) {
+                    tx = *b + 120.0;
+                    continue;
+                }
+                let blocked = self.obstacles.iter().find(|o| {
+                    let r = Self::obstacle_rect(o);
+                    tx > r.x - 100.0 && tx < r.right() + 100.0
                 });
+                match blocked {
+                    Some(o) => tx = Self::obstacle_rect(o).right() + 140.0,
+                    None => break,
+                }
             }
+            if tx >= self.distance_px + 1700.0 {
+                // pushed past the spawn frontier: retry next frame, when the
+                // patterns covering tx have actually been generated
+                self.next_tree_x = tx;
+                break;
+            }
+            self.pickups.push(Pickup {
+                kind: PickupKind::Visnux,
+                x: tx,
+                y: GROUND_Y - 220.0,
+                taken: false,
+                phase: rand::gen_range(0.0, std::f32::consts::TAU),
+            });
             // rare by design. the tree does not grow on every corner.
-            self.next_tree_x += rand::gen_range(28000.0, 42000.0);
+            self.next_tree_x = tx + rand::gen_range(28000.0, 42000.0);
         }
     }
 
@@ -1228,6 +1259,7 @@ impl DellerSurfers {
         !self.credit_revive_used && currency >= CREDIT_REVIVE_COST
     }
 
+    #[allow(dead_code)] // test accessor
     fn ad_revive_available(&self) -> bool {
         // parked until the real Dell video exists; the roll and fields stay for later
         AD_REVIVE_ENABLED && self.ad_available && !self.ad_used && !self.ad_unavailable
@@ -1408,7 +1440,7 @@ impl DellerSurfers {
             );
         }
 
-        let ground_screen_y = GROUND_Y * s;
+        let _ground_screen_y = GROUND_Y * s;
         self.draw_ground(ui, cam_x, s, vw);
 
         // obstacles behind the player
@@ -1530,7 +1562,7 @@ impl DellerSurfers {
             } else {
                 crate::assets::DellMood::Calm
             };
-            let (mut dw, dh, mut rot) = if self.sliding {
+            let (dw, dh, mut rot) = if self.sliding {
                 (150.0 * s, 70.0 * s, 0.12)
             } else {
                 (150.0 * s, 127.0 * s, 0.0)
@@ -1670,19 +1702,52 @@ impl DellerSurfers {
     }
 
     fn tut_instruction(&self, settings: &Settings) -> String {
-        let throw = Self::binding_label(&settings.controls.throw_key);
-        let down = Self::binding_label(&settings.controls.charge_key);
+        let mobile = crate::settings::touch_ui_active(settings);
+        let jump = if mobile {
+            "JUMP".to_string()
+        } else {
+            Self::binding_label(&settings.controls.throw_key)
+        };
+        let down = if mobile {
+            "SLIDE".to_string()
+        } else {
+            Self::binding_label(&settings.controls.charge_key)
+        };
         match self.tut_stage {
-            0 => format!("Press {throw} to hop the chair"),
-            1 => format!("Hold {down} to slide under the desk"),
-            2 => {
-                if self.is_classic() {
-                    format!("Hop the gap with {throw}")
+            0 => {
+                if mobile {
+                    "Tap JUMP to hop the chair".to_string()
                 } else {
-                    format!("Jump, then hold {throw} to glide across")
+                    format!("Press {jump} to hop the chair")
                 }
             }
-            3 => format!("Jump, then press {down} mid-air to slam the crate"),
+            1 => {
+                if mobile {
+                    "Hold SLIDE to slide under the desk".to_string()
+                } else {
+                    format!("Hold {down} to slide under the desk")
+                }
+            }
+            2 => {
+                if self.is_classic() {
+                    if mobile {
+                        "Tap JUMP over the gap".to_string()
+                    } else {
+                        format!("Hop the gap with {jump}")
+                    }
+                } else if mobile {
+                    "Tap JUMP, then hold JUMP to glide across".to_string()
+                } else {
+                    format!("Jump, then hold {jump} to glide across")
+                }
+            }
+            3 => {
+                if mobile {
+                    "Jump, then tap SLIDE mid-air to slam the crate".to_string()
+                } else {
+                    format!("Jump, then press {down} mid-air to slam the crate")
+                }
+            }
             4 => "Grab the bolts, they spend just fine".to_string(),
             _ => "That is Haliade. Clean running shakes it off.".to_string(),
         }
@@ -1977,8 +2042,8 @@ impl DellerSurfers {
         }
     }
 
-    fn draw_haliade_presence(&self, assets: &AssetManager, ui: &UiManager, s: f32) {
-        use crate::ui::{plate, INK, PAPER};
+    fn draw_haliade_presence(&self, assets: &AssetManager, _ui: &UiManager, s: f32) {
+        use crate::ui::PAPER;
         let pressure = (self.max_segments - self.gap_segments).max(0) as f32;
         // the window is there from the first frame, parked at the edge:
         // you watch it creep closer with every mistake, no jump scare required
@@ -2438,6 +2503,81 @@ mod tests {
             .pickups
             .iter()
             .any(|p| p.kind == PickupKind::Visnux && !p.taken));
+    }
+
+    #[test]
+    fn tree_coin_never_spawns_in_gap_or_on_obstacle() {
+        let mut s = DellerSurfers::new(DellModel::Classic);
+        let mut audio = crate::audio::AudioManager::silent_for_tests();
+        s.distance_px = 1500.0;
+        s.next_tree_x = 1600.0;
+        s.gaps.push((1500.0, 1900.0));
+        s.obstacles.push(Obstacle {
+            kind: ObstacleKind::Desk,
+            x: 2100.0,
+            broken: false,
+        });
+        s.spawn_ahead(&mut audio);
+        let coin = s
+            .pickups
+            .iter()
+            .find(|p| p.kind == PickupKind::Visnux)
+            .expect("coin must be shifted to clear ground, not dropped");
+        assert!(!s.x_in_gap(coin.x), "coin at {} sits in a gap", coin.x);
+        for o in &s.obstacles {
+            let r = DellerSurfers::obstacle_rect(o);
+            assert!(
+                coin.x <= r.x - 100.0 || coin.x >= r.right() + 100.0,
+                "coin at {} crowds an obstacle at {}..{}",
+                coin.x,
+                r.x,
+                r.right()
+            );
+        }
+    }
+
+    #[test]
+    fn tree_coin_is_reachable_by_a_plain_hop() {
+        // coin centre sits at GROUND_Y - 220; a stock hop (900 px/s, g 2400)
+        // lifts the player centre to within 60 px of it at the apex
+        let mut s = DellerSurfers::new(DellModel::Classic);
+        let mut audio = crate::audio::AudioManager::silent_for_tests();
+        let mut prog = Progression::new();
+        let mut save = SaveData::default();
+        s.pickups.push(Pickup {
+            kind: PickupKind::Visnux,
+            x: s.distance_px,
+            y: GROUND_Y - 220.0,
+            taken: false,
+            phase: 0.0,
+        });
+        let mut hop = true;
+        for _ in 0..60 {
+            // keep the coin over the player: this isolates pure vertical reach.
+            // (a collected coin is pruned in the same step, so watch the stats)
+            let pcx = s.player_rect().center().x;
+            if let Some(c) = s.pickups.iter_mut().find(|p| p.kind == PickupKind::Visnux) {
+                c.x = pcx;
+            }
+            s.step(
+                1.0 / 60.0,
+                &SurferInput {
+                    hop_pressed: hop,
+                    ..Default::default()
+                },
+                &mut audio,
+                &mut prog,
+                &mut save,
+            );
+            hop = false;
+            if s.tree_coins_run > 0 || save.statistics.visnux_coins > 0 {
+                break;
+            }
+        }
+        assert!(
+            s.tree_coins_run > 0 || save.statistics.visnux_coins > 0,
+            "plain hop never reached the coin"
+        );
     }
 
     #[test]

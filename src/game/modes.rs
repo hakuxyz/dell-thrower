@@ -1,12 +1,9 @@
 use macroquad::prelude::*;
 
-fn mouse_pos() -> Vec2 {
-    Vec2::new(mouse_position().0, mouse_position().1)
-}
 use crate::assets::AssetManager;
 use crate::audio::AudioManager;
 use crate::game::progression::Progression;
-use crate::game::throwing::ThrowingGameplay;
+use crate::game::{ThrowingGameplay, SANDBOX_GROUND_Y};
 use crate::settings::Settings;
 use crate::ui::{
     draw_rectangle_rounded, draw_rectangle_rounded_lines, Button, ButtonStyle, UiManager,
@@ -36,7 +33,8 @@ pub struct GameModes {
     return_to_menu: bool,
     mode_buttons: Vec<ModeButton>,
     sandbox_objects: Vec<SandboxObject>,
-    sandbox_spawn_timer: f32,
+    sandbox_selected: SandboxObjectType,
+    sandbox_paused: bool,
     throwing_range_targets: Vec<RangeTarget>,
     throwing_range_score: u32,
     throwing_range_shots: u32,
@@ -62,8 +60,6 @@ struct ModeButton {
     rect: Rect,
     button: Button,
     unlocked: bool,
-    description: &'static str,
-    icon: &'static str,
     label: &'static str,
 }
 
@@ -77,6 +73,18 @@ struct SandboxObject {
     color: Color,
     object_type: SandboxObjectType,
     lifetime: f32,
+    exploded: bool,
+}
+
+impl SandboxObject {
+    fn rect(&self) -> Rect {
+        Rect::new(
+            self.position.x - self.size.x / 2.0,
+            self.position.y - self.size.y / 2.0,
+            self.size.x,
+            self.size.y,
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,7 +147,7 @@ impl GameModes {
         ];
 
         let mut mode_buttons = Vec::new();
-        for (i, (mode, label, desc, icon, unlocked)) in modes.into_iter().enumerate() {
+        for (i, (mode, label, _desc, _icon, unlocked)) in modes.into_iter().enumerate() {
             let row = i / 2;
             let col = i % 2;
             let x = screen_width() / 2.0 - 320.0 + col as f32 * 340.0;
@@ -150,8 +158,6 @@ impl GameModes {
                 rect: Rect::new(x, y, 300.0, 160.0),
                 button,
                 unlocked,
-                description: desc,
-                icon,
                 label,
             });
         }
@@ -163,7 +169,8 @@ impl GameModes {
             return_to_menu: false,
             mode_buttons,
             sandbox_objects: Vec::new(),
-            sandbox_spawn_timer: 0.0,
+            sandbox_selected: SandboxObjectType::Dell,
+            sandbox_paused: false,
             throwing_range_targets,
             throwing_range_score: 0,
             throwing_range_shots: 0,
@@ -382,6 +389,11 @@ impl GameModes {
                     audio.play_sound("menu_select");
                 }
             }
+            self.back_button.rect = view.rect(Rect::new(56.0, view.h - 84.0, 180.0, 52.0));
+            if self.back_button.update(dt, screen_mouse) {
+                self.return_to_menu = true;
+                audio.play_sound("menu_navigate");
+            }
             return;
         }
 
@@ -522,59 +534,194 @@ impl GameModes {
         throwing: &mut ThrowingGameplay,
         audio: &mut AudioManager,
         settings: &Settings,
+        touch: &crate::input::TouchUi,
     ) {
-        throwing.update(dt, &mut Progression::new(), audio, settings);
-
-        self.sandbox_spawn_timer += dt;
-        if self.sandbox_spawn_timer > 2.0 && self.sandbox_objects.len() < 50 {
-            self.spawn_random_object();
-            self.sandbox_spawn_timer = 0.0;
+        let mouse = Vec2::from(mouse_position());
+        // toolbar geometry is in screen space below the HUD bolts plate
+        let items = Self::sandbox_items();
+        let mut bw = 0.0_f32;
+        for (i, (_, _)) in items.iter().enumerate() {
+            let _ = i;
+            bw += 152.0;
         }
+        let bx = 24.0;
+        let by = screen_height() - 88.0;
+        let toolbar = Rect::new(bx, by, bw, 64.0);
+        let tool_hover = toolbar.contains(mouse);
 
-        for obj in &mut self.sandbox_objects {
-            obj.velocity.y += 980.0 * dt;
-            obj.velocity *= 0.99;
-            obj.position += obj.velocity * dt;
-            obj.rotation += obj.angular_velocity * dt;
-            obj.lifetime -= dt;
+        // clicks on the toolbar must not start a charge in the thrower
+        throwing.input_blocked = tool_hover;
 
-            if obj.position.y > screen_height() + 100.0 {
-                obj.position.y = -100.0;
-                obj.velocity.y = 0.0;
+        throwing.update(dt, &mut Progression::new(), audio, settings, touch);
+
+        // toolbar input
+        if is_mouse_button_pressed(MouseButton::Left) && tool_hover {
+            for (i, r) in Self::sandbox_toolbar_rects(bx, by).iter().enumerate() {
+                if r.contains(mouse) {
+                    if i == items.len() {
+                        self.sandbox_objects.clear();
+                    } else if i == items.len() + 1 {
+                        self.sandbox_paused = !self.sandbox_paused;
+                    } else {
+                        self.sandbox_selected = items[i].0;
+                    }
+                    audio.play_sound("menu_select");
+                }
             }
         }
 
-        self.sandbox_objects.retain(|o| o.lifetime > 0.0);
+        // spawn with a click anywhere above the toolbar (and not on HUD chrome)
+        if is_mouse_button_pressed(MouseButton::Left) && !tool_hover && mouse.y < by - 8.0 {
+            self.sandbox_spawn_at(mouse, audio);
+        }
+
+        if is_key_pressed(KeyCode::C) {
+            self.sandbox_objects.clear();
+            audio.play_sound("menu_navigate");
+        }
+        if is_key_pressed(KeyCode::Space) {
+            self.sandbox_paused = !self.sandbox_paused;
+        }
+        if is_key_pressed(KeyCode::Key1) {
+            self.sandbox_selected = SandboxObjectType::Dell;
+        }
+        if is_key_pressed(KeyCode::Key2) {
+            self.sandbox_selected = SandboxObjectType::Cube;
+        }
+        if is_key_pressed(KeyCode::Key3) {
+            self.sandbox_selected = SandboxObjectType::Sphere;
+        }
+        if is_key_pressed(KeyCode::Key4) {
+            self.sandbox_selected = SandboxObjectType::Platform;
+        }
+        if is_key_pressed(KeyCode::Key5) {
+            self.sandbox_selected = SandboxObjectType::Explosive;
+        }
+
+        // physics: gravity, air drag, ground and platform collision
+        if !self.sandbox_paused {
+            let ground = SANDBOX_GROUND_Y;
+            let platforms: Vec<Rect> = self
+                .sandbox_objects
+                .iter()
+                .filter(|o| o.object_type == SandboxObjectType::Platform)
+                .map(|o| o.rect())
+                .collect();
+            for obj in &mut self.sandbox_objects {
+                if obj.object_type == SandboxObjectType::Platform {
+                    continue;
+                }
+                obj.velocity.y += 980.0 * dt;
+                obj.velocity *= 1.0 - (0.4 * dt);
+                obj.position += obj.velocity * dt;
+                obj.rotation += obj.angular_velocity * dt;
+
+                // ground
+                if obj.position.y + obj.size.y / 2.0 > ground {
+                    obj.position.y = ground - obj.size.y / 2.0;
+                    obj.velocity.y *= -0.45;
+                    obj.velocity.x *= 0.92;
+                    obj.angular_velocity *= 0.6;
+                    if obj.velocity.y.abs() < 40.0 {
+                        obj.velocity.y = 0.0;
+                        obj.angular_velocity *= 0.5;
+                    }
+                }
+                // platforms from above only, so stacking works
+                for p in &platforms {
+                    let r = obj.rect();
+                    if r.overlaps(p) && obj.velocity.y > 0.0 {
+                        obj.position.y = p.y - obj.size.y / 2.0;
+                        obj.velocity.y *= -0.45;
+                        obj.velocity.x *= 0.92;
+                    }
+                }
+                // explosives pop after a short fuse once they stop
+                if obj.object_type == SandboxObjectType::Explosive {
+                    obj.lifetime -= dt;
+                    if obj.lifetime <= 0.0
+                        || (obj.velocity.length() < 20.0
+                            && obj.position.y + obj.size.y / 2.0 >= ground - 1.0)
+                    {
+                        obj.exploded = true;
+                    }
+                }
+            }
+            // exploded bombs shove nearby objects
+            let mut explosions: Vec<Vec2> = Vec::new();
+            for obj in &self.sandbox_objects {
+                if obj.exploded {
+                    explosions.push(obj.position);
+                }
+            }
+            for pos in explosions {
+                for other in &mut self.sandbox_objects {
+                    if other.exploded || other.object_type == SandboxObjectType::Platform {
+                        continue;
+                    }
+                    let d = other.position - pos;
+                    let len = d.length();
+                    if len < 180.0 && len > 0.01 {
+                        other.velocity += d / len * (600.0 * (1.0 - len / 180.0));
+                        other.angular_velocity += rand::gen_range(-6.0, 6.0);
+                    }
+                }
+            }
+            self.sandbox_objects.retain(|o| !o.exploded);
+        }
 
         if settings.controls.menu_key.pressed() {
             self.return_to_menu = true;
         }
     }
 
-    fn spawn_random_object(&mut self) {
-        let types = [
-            SandboxObjectType::Dell,
-            SandboxObjectType::Cube,
-            SandboxObjectType::Sphere,
-        ];
-        let obj_type = types[rand::gen_range(0, types.len())];
-        let x = rand::gen_range(100.0, screen_width() - 100.0);
+    fn sandbox_items() -> Vec<(SandboxObjectType, &'static str)> {
+        vec![
+            (SandboxObjectType::Dell, "Dell [1]"),
+            (SandboxObjectType::Cube, "Cube [2]"),
+            (SandboxObjectType::Sphere, "Ball [3]"),
+            (SandboxObjectType::Platform, "Platform [4]"),
+            (SandboxObjectType::Explosive, "Bomb [5]"),
+        ]
+    }
+
+    fn sandbox_toolbar_rects(bx: f32, by: f32) -> Vec<Rect> {
+        let mut v = Vec::new();
+        let mut x = bx;
+        for _ in 0..Self::sandbox_items().len() + 2 {
+            v.push(Rect::new(x, by, 144.0, 64.0));
+            x += 152.0;
+        }
+        v
+    }
+
+    fn sandbox_spawn_at(&mut self, pos: Vec2, _audio: &mut AudioManager) {
+        if self.sandbox_objects.len() >= 120 {
+            return;
+        }
         let color = Color::new(
-            rand::gen_range(0.3, 1.0),
-            rand::gen_range(0.3, 1.0),
-            rand::gen_range(0.3, 1.0),
+            rand::gen_range(0.45, 1.0),
+            rand::gen_range(0.45, 1.0),
+            rand::gen_range(0.45, 1.0),
             1.0,
         );
-
+        let (size, angular) = match self.sandbox_selected {
+            SandboxObjectType::Dell => (vec2(92.0, 64.0), 0.0),
+            SandboxObjectType::Cube => (vec2(56.0, 56.0), rand::gen_range(-2.0, 2.0)),
+            SandboxObjectType::Sphere => (vec2(48.0, 48.0), 0.0),
+            SandboxObjectType::Platform => (vec2(220.0, 24.0), 0.0),
+            SandboxObjectType::Explosive => (vec2(40.0, 40.0), rand::gen_range(-1.0, 1.0)),
+        };
         self.sandbox_objects.push(SandboxObject {
-            position: Vec2::new(x, -50.0),
-            velocity: Vec2::new(rand::gen_range(-100.0, 100.0), 0.0),
-            size: Vec2::new(64.0, 40.0),
+            position: pos,
+            velocity: Vec2::ZERO,
+            size,
             rotation: 0.0,
-            angular_velocity: rand::gen_range(-2.0, 2.0),
+            angular_velocity: angular,
             color,
-            object_type: obj_type,
-            lifetime: 30.0,
+            object_type: self.sandbox_selected,
+            lifetime: 5.0,
+            exploded: false,
         });
     }
 
@@ -589,8 +736,9 @@ impl GameModes {
         progression: &mut Progression,
         audio: &mut AudioManager,
         settings: &Settings,
+        touch: &crate::input::TouchUi,
     ) {
-        throwing.update(dt, progression, audio, settings);
+        throwing.update(dt, progression, audio, settings, touch);
 
         if let Some(proj) = &throwing.projectile {
             let proj_rect = proj.bounds();
@@ -765,9 +913,9 @@ impl GameModes {
                 for (j, (label, desc)) in items.iter().enumerate() {
                     let row = Rect::new(
                         rect.x + 20.0 * s,
-                        rect.y + (130.0 + j as f32 * 96.0) * s,
+                        rect.y + (130.0 + j as f32 * 104.0) * s,
                         rect.w - 40.0 * s,
-                        80.0 * s,
+                        92.0 * s,
                     );
                     plate(
                         row,
@@ -783,7 +931,7 @@ impl GameModes {
                     draw_text_ex(
                         label,
                         row.x + 18.0 * s,
-                        row.y + 34.0 * s,
+                        row.y + 32.0 * s,
                         TextParams {
                             font: ui.font("condensed-bold"),
                             font_size: (26.0 * s) as u16,
@@ -794,7 +942,7 @@ impl GameModes {
                     draw_text_ex(
                         desc,
                         row.x + 18.0 * s,
-                        row.bottom() - 12.0 * s,
+                        row.y + 62.0 * s,
                         TextParams {
                             font: ui.font("regular"),
                             font_size: (16.0 * s) as u16,
@@ -808,6 +956,8 @@ impl GameModes {
                     );
                 }
             }
+            self.back_button
+                .draw(&ui.theme, ui.font("condensed-bold"), 20.0 * s);
         } else if self.category == ModeCategory::Haliade {
             for (kind, row, desc) in Self::haliade_rows(&view) {
                 let rect = view.rect(row);
@@ -1120,13 +1270,10 @@ impl GameModes {
     }
 
     pub fn draw_sandbox(&self, assets: &AssetManager, ui: &UiManager, throwing: &ThrowingGameplay) {
-        draw_rectangle(
-            0.0,
-            0.0,
-            screen_width(),
-            screen_height(),
-            ui.theme.background,
-        );
+        // world first, so the toolbar and labels sit on top of the scene
+        throwing.draw(assets, ui, &Progression::new());
+
+        let ground = SANDBOX_GROUND_Y;
 
         for obj in &self.sandbox_objects {
             match obj.object_type {
@@ -1134,74 +1281,113 @@ impl GameModes {
                     assets.draw_dell("main", obj.position, obj.rotation, 1.0, obj.color);
                 }
                 SandboxObjectType::Cube => {
-                    draw_rectangle(
-                        obj.position.x - obj.size.x / 2.0,
-                        obj.position.y - obj.size.y / 2.0,
-                        obj.size.x,
-                        obj.size.y,
-                        obj.color,
-                    );
+                    let r = obj.rect();
+                    draw_rectangle(r.x, r.y, r.w, r.h, obj.color);
+                    draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0, ui.theme.border);
                 }
                 SandboxObjectType::Sphere => {
                     draw_circle(obj.position.x, obj.position.y, obj.size.x / 2.0, obj.color);
+                    draw_circle_lines(
+                        obj.position.x,
+                        obj.position.y,
+                        obj.size.x / 2.0,
+                        2.0,
+                        ui.theme.border,
+                    );
                 }
                 SandboxObjectType::Platform => {
-                    draw_rectangle(
-                        obj.position.x - obj.size.x / 2.0,
-                        obj.position.y - obj.size.y / 2.0,
-                        obj.size.x,
-                        obj.size.y,
-                        Color::new(0.3, 0.3, 0.35, 1.0),
-                    );
+                    let r = obj.rect();
+                    draw_rectangle(r.x, r.y, r.w, r.h, Color::new(0.30, 0.28, 0.38, 1.0));
+                    draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0, ui.theme.border);
                 }
                 SandboxObjectType::Explosive => {
+                    let r = obj.rect();
+                    let blink = (obj.lifetime * 6.0).sin() > 0.0;
                     draw_rectangle(
-                        obj.position.x - obj.size.x / 2.0,
-                        obj.position.y - obj.size.y / 2.0,
-                        obj.size.x,
-                        obj.size.y,
-                        Color::new(1.0, 0.3, 0.3, 1.0),
-                    );
-                    draw_text_ex(
-                        "💣",
-                        obj.position.x - 12.0,
-                        obj.position.y + 8.0,
-                        TextParams {
-                            font: ui.font("regular"),
-                            font_size: 24,
-                            color: Color::new(1.0, 1.0, 1.0, 1.0),
-                            ..Default::default()
+                        r.x,
+                        r.y,
+                        r.w,
+                        r.h,
+                        if blink {
+                            Color::new(1.0, 0.35, 0.25, 1.0)
+                        } else {
+                            Color::new(0.55, 0.12, 0.10, 1.0)
                         },
                     );
+                    draw_rectangle_lines(r.x, r.y, r.w, r.h, 2.0, ui.theme.border);
                 }
+            }
+            if obj.position.y > ground + 200.0 {
+                // respawned above; nothing to do, keep the list clean below
             }
         }
 
-        throwing.draw(assets, ui, &Progression::new());
+        // toolbar
+        let items = Self::sandbox_items();
+        let bx = 24.0;
+        let by = screen_height() - 88.0;
+        use crate::ui::{plate, INK, PAPER, SILVER};
+        for (i, r) in Self::sandbox_toolbar_rects(bx, by).iter().enumerate() {
+            let (label, extra) = if i < items.len() {
+                let selected = self.sandbox_selected == items[i].0;
+                (items[i].1, selected)
+            } else if i == items.len() {
+                ("Clear [C]", false)
+            } else {
+                (
+                    if self.sandbox_paused {
+                        "Resume [Space]"
+                    } else {
+                        "Pause [Space]"
+                    },
+                    false,
+                )
+            };
+            let hov = r.contains(Vec2::from(mouse_position()));
+            let fill = if extra {
+                SILVER
+            } else if hov {
+                PAPER
+            } else {
+                INK
+            };
+            plate(*r, 10.0, fill, 3.0);
+            let tc = if extra || hov { INK } else { PAPER };
+            let d = measure_text(label, ui.font("condensed-bold"), 20, 1.0);
+            draw_text_ex(
+                label,
+                r.center().x - d.width / 2.0,
+                r.center().y + 7.0,
+                TextParams {
+                    font: ui.font("condensed-bold"),
+                    font_size: 20,
+                    color: tc,
+                    ..Default::default()
+                },
+            );
+        }
 
-        let title = "SANDBOX MODE";
-        let _title_dims = measure_text(title, ui.font("bold"), 32, 1.0);
+        let title = "SANDBOX";
         draw_text_ex(
             title,
-            20.0,
-            50.0,
+            screen_width() / 2.0 - 70.0,
+            88.0,
             TextParams {
-                font: ui.font("bold"),
-                font_size: 32,
-                color: ui.theme.primary,
+                font: ui.font("condensed-bold"),
+                font_size: 26,
+                color: PAPER,
                 ..Default::default()
             },
         );
-
-        let hint = "Click+Drag: Spawn objects | R: Reset";
-        let hint_dims = measure_text(hint, ui.font("regular"), 14, 1.0);
+        let hint = "Click to spawn  ·  Space pause  ·  C clear  ·  Esc leave";
+        let hd = measure_text(hint, ui.font("regular"), 16, 1.0);
         draw_text_ex(
             hint,
-            screen_width() / 2.0 - hint_dims.width / 2.0,
-            screen_height() - 30.0,
+            screen_width() / 2.0 - hd.width / 2.0,
+            112.0,
             TextParams {
                 font: ui.font("regular"),
-                font_size: 14,
+                font_size: 16,
                 color: ui.theme.text_secondary,
                 ..Default::default()
             },

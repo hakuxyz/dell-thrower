@@ -9,9 +9,18 @@ pub trait Saveable {
     fn save_path() -> PathBuf;
 }
 
+pub const CURRENT_VERSION: u32 = 9;
+pub const EXPORT_FORMAT: &str = "dell-thrower-2-save";
+pub const EXPORT_FORMAT_VERSION: u32 = 1;
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct SaveData {
     pub version: u32,
+    // monotonic counter bumped on every save. sync uses it (against the last
+    // revision both sides agreed on) to spot concurrent edits; manual import
+    // uses it to warn before replacing a newer local save with an older file.
+    #[serde(default)]
+    pub revision: u64,
     pub currency: u64,
     pub lifetime_currency: u64,
     pub total_throws: u64,
@@ -165,7 +174,8 @@ pub struct StoryProgress {
 impl Default for SaveData {
     fn default() -> Self {
         Self {
-            version: 1,
+            version: CURRENT_VERSION,
+            revision: 0,
             currency: 0,
             lifetime_currency: 0,
             total_throws: 0,
@@ -183,6 +193,8 @@ impl Default for SaveData {
             statistics: Statistics::default(),
             unlocked_modes: vec![
                 GameModeSave::Story,
+                GameModeSave::Endless,
+                GameModeSave::Sandbox,
                 GameModeSave::ThrowingRange,
                 GameModeSave::Surfers,
                 GameModeSave::RepairDells,
@@ -263,25 +275,19 @@ impl SaveData {
         Self::default()
     }
 
-    pub async fn save(&self) {
+    pub async fn save(&mut self) {
+        self.revision = self.revision.saturating_add(1);
         let path = Self::save_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).ok();
-        }
         if let Ok(data) = serde_json::to_string_pretty(self) {
-            std::fs::write(&path, data).ok();
+            crate::platform::write_atomic(&path, &data).ok();
         }
     }
 
     fn save_path() -> PathBuf {
-        dirs::data_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("dell-thrower-2")
-            .join("save.json")
+        crate::platform::data_dir().join("save.json")
     }
 
-    // v2 gave old saves the Surfers mode; anything older just gains it and moves on
-    fn migrate(&mut self) {
+    pub(crate) fn migrate(&mut self) {
         if self.version < 1 {
             self.version = 1;
         }
@@ -324,6 +330,10 @@ impl SaveData {
                 self.unlocked_modes.push(GameModeSave::DellDefense);
             }
         }
+        if self.version < 8 {
+            // v8 is the android/sync era: same payload, revision counter added
+            self.version = 8;
+        }
         if self.version < 6 {
             self.version = 6;
             if self.installed_timezone.is_empty() {
@@ -337,6 +347,15 @@ impl SaveData {
                         bootloader: self.installed_bootloader.clone(),
                     });
                 self.generation_current = 1;
+            }
+        }
+        if self.version < 9 {
+            // 0.1.0-alpha ships endless + sandbox for everyone, old saves included
+            self.version = 9;
+            for mode in [GameModeSave::Endless, GameModeSave::Sandbox] {
+                if !self.unlocked_modes.contains(&mode) {
+                    self.unlocked_modes.push(mode);
+                }
             }
         }
     }
@@ -532,6 +551,136 @@ impl SaveData {
     pub fn reset(&mut self) {
         *self = Self::default();
     }
+
+    pub fn summary(&self) -> String {
+        format!(
+            "throws {} - bolts {} - installations {} - revision {}",
+            self.total_throws, self.currency, self.installations_completed, self.revision
+        )
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.version > CURRENT_VERSION {
+            return Err(format!(
+                "save version {} is newer than this game understands ({CURRENT_VERSION})",
+                self.version
+            ));
+        }
+        if !self.best_distance.is_finite() || self.best_distance < 0.0 {
+            return Err("save has an invalid best distance".to_string());
+        }
+        if self.installed_hostname.is_empty() || self.installed_hostname.len() > 63 {
+            return Err("save has an invalid installed hostname".to_string());
+        }
+        Ok(())
+    }
+
+    // documented export location: downloads folder on desktop, app external
+    // files dir on android. shown verbatim in the settings ui.
+    pub fn export_path() -> PathBuf {
+        crate::platform::shared_dir().join("dell-thrower-2-save.json")
+    }
+
+    pub fn export_to(&self, path: &std::path::Path) -> Result<PathBuf, String> {
+        let export = SaveExport::new(self);
+        let text =
+            serde_json::to_string_pretty(&export).map_err(|e| format!("serialize export: {e}"))?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create {}: {e}", parent.display()))?;
+        }
+        std::fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display()))?;
+        Ok(path.to_path_buf())
+    }
+
+    pub fn backup_current() -> Result<Option<PathBuf>, String> {
+        Self::backup_at(&Self::save_path())
+    }
+
+    fn backup_at(path: &std::path::Path) -> Result<Option<PathBuf>, String> {
+        if !path.exists() {
+            return Ok(None);
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let backup = path.with_extension(format!("json.bak-{stamp}"));
+        std::fs::copy(path, &backup).map_err(|e| format!("backup {}: {e}", backup.display()))?;
+        Ok(Some(backup))
+    }
+
+    // replace this save with an imported one. the caller must have shown the
+    // user both summaries first; a backup is taken here as the last line of
+    // defence so an import can never eat the only copy of a save.
+    pub async fn apply_imported(&mut self, imported: SaveData) -> Result<PathBuf, String> {
+        let backup = Self::backup_current()?.unwrap_or_else(|| Self::save_path());
+        let landed = imported.revision.max(self.revision).saturating_add(1);
+        *self = imported;
+        self.revision = landed;
+        self.save().await;
+        Ok(backup)
+    }
+}
+
+// portable envelope around SaveData for manual export/import and cloud sync.
+// plain save.json files are also accepted on import for convenience.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SaveExport {
+    pub format: String,
+    pub format_version: u32,
+    pub exported_at_unix: u64,
+    pub revision: u64,
+    pub save: SaveData,
+}
+
+impl SaveExport {
+    pub fn new(save: &SaveData) -> Self {
+        Self {
+            format: EXPORT_FORMAT.to_string(),
+            format_version: EXPORT_FORMAT_VERSION,
+            exported_at_unix: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+            revision: save.revision,
+            save: save.clone(),
+        }
+    }
+
+    pub fn payload_json(&self) -> String {
+        serde_json::to_string(&self.save).unwrap_or_default()
+    }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        if let Ok(export) = serde_json::from_str::<SaveExport>(text) {
+            if export.format != EXPORT_FORMAT {
+                return Err(format!("not a {EXPORT_FORMAT} export"));
+            }
+            if export.format_version > EXPORT_FORMAT_VERSION {
+                return Err(format!(
+                    "export format v{} is newer than this game understands (v{EXPORT_FORMAT_VERSION})",
+                    export.format_version
+                ));
+            }
+            let mut export = export;
+            export.save.migrate();
+            export.save.validate()?;
+            return Ok(export);
+        }
+        // bare save.json from the data dir is a fine import too
+        let mut save: SaveData =
+            serde_json::from_str(text).map_err(|e| format!("not a valid save file: {e}"))?;
+        save.migrate();
+        save.validate()?;
+        Ok(SaveExport::new(&save))
+    }
+
+    pub fn read_import(path: &std::path::Path) -> Result<Self, String> {
+        let text =
+            std::fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        Self::parse(&text)
+    }
 }
 
 #[cfg(test)]
@@ -580,9 +729,11 @@ mod tests {
         let mut save = SaveData::default();
         save.version = 0;
         save.migrate();
-        assert_eq!(save.version, 7);
+        assert_eq!(save.version, CURRENT_VERSION);
         assert_eq!(save.installed_hostname, "haliade");
         assert!(save.unlocked_modes.contains(&GameModeSave::RepairDells));
+        assert!(save.unlocked_modes.contains(&GameModeSave::Endless));
+        assert!(save.unlocked_modes.contains(&GameModeSave::Sandbox));
         assert_eq!(save.repair_parts, 6);
         assert!(save.unlocked_modes.contains(&GameModeSave::Surfers));
         // a save with no progress yet still gets the first-launch question
@@ -593,7 +744,7 @@ mod tests {
         veteran.version = 2;
         veteran.total_throws = 12;
         veteran.migrate();
-        assert_eq!(veteran.version, 7);
+        assert_eq!(veteran.version, CURRENT_VERSION);
         assert!(veteran.tutorial_seen);
         assert!(!veteran.tutorial_completed);
     }
@@ -608,6 +759,51 @@ mod tests {
         save.set_installation_complete();
         assert_eq!(save.installation_count(), 1);
         assert!(save.installation_complete);
+    }
+
+    #[test]
+    fn export_envelope_roundtrips_and_validates() {
+        let mut save = SaveData::default();
+        save.add_currency(42);
+        save.revision = 9;
+        let export = SaveExport::new(&save);
+        let text = serde_json::to_string(&export).unwrap();
+        let parsed = SaveExport::parse(&text).unwrap();
+        assert_eq!(parsed.format, EXPORT_FORMAT);
+        assert_eq!(parsed.revision, 9);
+        assert_eq!(parsed.save.currency, 42);
+
+        // bare save.json is accepted as well
+        let bare = serde_json::to_string(&save).unwrap();
+        assert_eq!(SaveExport::parse(&bare).unwrap().save.currency, 42);
+    }
+
+    #[test]
+    fn export_parse_rejects_garbage_and_future_formats() {
+        assert!(SaveExport::parse("hello").is_err());
+        assert!(SaveExport::parse("{}").is_err());
+        let mut save = SaveData::default();
+        save.version = CURRENT_VERSION + 5;
+        let text = serde_json::to_string(&SaveExport::new(&save)).unwrap();
+        assert!(SaveExport::parse(&text).is_err());
+        let mut save = SaveData::default();
+        save.best_distance = f32::NAN;
+        let text = serde_json::to_string(&SaveExport::new(&save)).unwrap();
+        assert!(SaveExport::parse(&text).is_err());
+    }
+
+    #[test]
+    fn backup_at_copies_existing_save_only() {
+        let dir =
+            std::env::temp_dir().join(format!("dell-thrower-backup-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("save.json");
+        assert!(SaveData::backup_at(&path).unwrap().is_none());
+        std::fs::write(&path, "{}").unwrap();
+        let backup = SaveData::backup_at(&path).unwrap().expect("backup made");
+        assert!(backup.exists());
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "{}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

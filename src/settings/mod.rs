@@ -12,6 +12,38 @@ pub struct Settings {
     pub controls: ControlSettings,
     pub colors: ColorSettings,
     pub accessibility: AccessibilitySettings,
+    #[serde(default)]
+    pub sync: SyncSettings,
+}
+
+// cloud sync identity only. the session token lives in its own private file
+// (see crate::sync), never in settings that get shown or exported casually.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct SyncSettings {
+    #[serde(default = "default_server_url")]
+    pub server_url: String,
+    #[serde(default = "default_device_id")]
+    pub device_id: String,
+    #[serde(default)]
+    pub device_name: String,
+}
+
+fn default_server_url() -> String {
+    std::env::var("DELL_THROWER_SYNC_URL").unwrap_or_default()
+}
+
+fn default_device_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+impl Default for SyncSettings {
+    fn default() -> Self {
+        Self {
+            server_url: default_server_url(),
+            device_id: default_device_id(),
+            device_name: format!("{} device", std::env::consts::OS),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -45,6 +77,16 @@ pub struct ControlSettings {
     pub menu_key: KeyBinding,
     pub pause_key: KeyBinding,
     pub mouse_sensitivity: f32,
+    #[serde(default = "default_true")]
+    pub touch_controls: bool,
+    #[serde(default = "default_one")]
+    pub touch_sensitivity: f32,
+    #[serde(default = "default_one")]
+    pub touch_button_scale: f32,
+    #[serde(default)]
+    pub touch_offset_x: f32,
+    #[serde(default)]
+    pub touch_offset_y: f32,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -241,9 +283,26 @@ thread_local! {
     static MOUSE_LATCH: RefCell<EdgeLatch<MouseButton>> = RefCell::new(EdgeLatch::default());
 }
 
+thread_local! {
+    static TOUCH_SEEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub fn touch_seen() -> bool {
+    TOUCH_SEEN.with(|t| t.get()) || cfg!(target_os = "android")
+}
+
+// virtual touch controls appear once real touch input showed up (always on
+// android), and only while the player has not turned them off
+pub fn touch_ui_active(settings: &Settings) -> bool {
+    settings.controls.touch_controls && touch_seen()
+}
+
 // called once per game-loop iteration, before any screen polls input
 pub fn begin_input_frame() {
     FRAME_ID.with(|f| f.set(f.get() + 1));
+    if !touches().is_empty() {
+        TOUCH_SEEN.with(|t| t.set(true));
+    }
 }
 
 fn claim_key_edge(code: KeyCode) -> bool {
@@ -428,6 +487,11 @@ impl Default for Settings {
                     mouse_button: None,
                 },
                 mouse_sensitivity: 1.0,
+                touch_controls: true,
+                touch_sensitivity: 1.0,
+                touch_button_scale: 1.25,
+                touch_offset_x: 0.0,
+                touch_offset_y: 0.0,
             },
             colors: ColorSettings {
                 preset: ColorPalette::Haliade,
@@ -436,6 +500,7 @@ impl Default for Settings {
                     secondary: ColorData::from(Color::new(0.482, 0.302, 0.878, 1.0)),
                 },
             },
+            sync: SyncSettings::default(),
             accessibility: AccessibilitySettings {
                 reduced_motion: false,
                 screen_shake: true,
@@ -464,19 +529,13 @@ impl Settings {
 
     pub async fn save(&self) {
         let path = Self::config_path();
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).ok();
-        }
         if let Ok(data) = serde_json::to_string_pretty(self) {
-            std::fs::write(&path, data).ok();
+            crate::platform::write_atomic(&path, &data).ok();
         }
     }
 
     fn config_path() -> PathBuf {
-        dirs::config_dir()
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("dell-thrower-2")
-            .join("settings.json")
+        crate::platform::config_dir().join("settings.json")
     }
 
     pub fn get_accent_colors(&self) -> (Color, Color) {
@@ -539,6 +598,14 @@ impl Settings {
 
     pub fn larger_text(&self) -> bool {
         self.accessibility.larger_text
+    }
+
+    pub fn touch_sensitivity(&self) -> f32 {
+        self.controls.touch_sensitivity.clamp(0.5, 2.0)
+    }
+
+    pub fn touch_button_scale(&self) -> f32 {
+        self.controls.touch_button_scale.clamp(0.8, 1.5)
     }
 
     pub fn particle_cap(&self) -> usize {

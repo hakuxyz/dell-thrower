@@ -7,10 +7,7 @@ use crate::assets::AssetManager;
 use crate::audio::AudioManager;
 use crate::game::progression::{Progression, Upgrade, UpgradeCategory};
 use crate::settings::Settings;
-use crate::ui::{
-    draw_rectangle_rounded, draw_rectangle_rounded_lines, plate, Button, ButtonStyle, UiManager,
-    INK, PAPER, SILVER,
-};
+use crate::ui::{plate, Button, ButtonStyle, UiManager};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,7 +39,6 @@ pub struct Garage {
 #[derive(Clone, Debug)]
 struct TabButton {
     rect: Rect,
-    label: &'static str,
     tab: GarageTab,
     button: Button,
 }
@@ -52,25 +48,21 @@ impl Garage {
         let tabs = vec![
             TabButton {
                 rect: Rect::new(0.0, 0.0, 150.0, 50.0),
-                label: "DELLS",
                 tab: GarageTab::Dells,
                 button: Button::new(Rect::new(0.0, 0.0, 150.0, 50.0), "DELLS"),
             },
             TabButton {
                 rect: Rect::new(0.0, 0.0, 150.0, 50.0),
-                label: "EQUIPMENT",
                 tab: GarageTab::Equipment,
                 button: Button::new(Rect::new(0.0, 0.0, 150.0, 50.0), "EQUIPMENT"),
             },
             TabButton {
                 rect: Rect::new(0.0, 0.0, 150.0, 50.0),
-                label: "COSMETICS",
                 tab: GarageTab::Cosmetics,
                 button: Button::new(Rect::new(0.0, 0.0, 150.0, 50.0), "COSMETICS"),
             },
             TabButton {
                 rect: Rect::new(0.0, 0.0, 150.0, 50.0),
-                label: "UPGRADES",
                 tab: GarageTab::Upgrades,
                 button: Button::new(Rect::new(0.0, 0.0, 150.0, 50.0), "UPGRADES"),
             },
@@ -395,10 +387,10 @@ impl Garage {
         let mut cells = Vec::new();
         let start_x = (screen_width() - 630.0) / 2.0;
         let mut top = 180.0 - self.scroll_offset;
-        let mut place = |list: &[Cosmetic],
-                         shop: bool,
-                         top: &mut f32,
-                         cells: &mut Vec<(Cosmetic, Rect, bool)>| {
+        let place = |list: &[Cosmetic],
+                     shop: bool,
+                     top: &mut f32,
+                     cells: &mut Vec<(Cosmetic, Rect, bool)>| {
             for (i, cosmetic) in list.iter().enumerate() {
                 let row = i / 5;
                 let col = i % 5;
