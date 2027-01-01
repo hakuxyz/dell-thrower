@@ -14,7 +14,9 @@ env:
 jobs:
   build-gnu:
     name: Build (GNU)
-    runs-on: ubuntu-latest
+    # pinned to 22.04 (glibc 2.35): the release tarball must run on
+    # older user systems, ubuntu-latest would need glibc 2.43+
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
 
@@ -182,6 +184,7 @@ jobs:
           set -eux
           mkdir -p bundle
           cp release-assets/dell-thrower-2-gnu/dell-thrower-2 bundle/
+          chmod +x bundle/dell-thrower-2
           tar -czf dell-thrower-2-linux-x86_64.tar.gz bundle
           cp release-assets/dell-thrower-2-appimage/dell-thrower-2-x86_64.AppImage .
           chmod +x dell-thrower-2-x86_64.AppImage
